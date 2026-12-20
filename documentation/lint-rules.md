@@ -835,9 +835,9 @@ mode this rule was written to end. `lint-rules/` is exempt from both checks, bec
 the rule names the package it bans and its fixtures spell out the violations it must catch. The four
 allowlisted files are exempt from the package check only, by whole repository path: a sibling, a
 longer path ending in the same name, or a directory prefix still fails, and a suppression inside an
-allowlisted file still fails check 2. The
-script carries a `--self-test` that exercises both anchors, and CI runs that first: a gate with
-nothing to find on a clean tree has no other way to show it fires.
+allowlisted file still fails check 2. Run
+`./gradlew -p lint-rules/project-checks wearTransportSelfTest wearTransportGate` to exercise
+both checks on fixtures before scanning tracked files, in the same order as CI.
 
 ### `ScopedClassNames` (helper, not a rule)
 

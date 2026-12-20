@@ -33,8 +33,9 @@ review and delivery. Write repository artifacts in English.
   and obtain independent review. Use `openspec validate <name> --type change --strict` before sync.
 - Sync and archive completed changes through the project archive skill. Check the resulting main
   specs and update [coverage](coverage.md) in the same PR. Keep new capabilities indexed and
-  remove retired ones from the current inventory. Preserve historical records. Keep module
-  and workflow ownership rows in step with settings.gradle.kts and GitHub Actions.
+  remove retired ones from the current inventory. Preserve historical records. Keep route,
+  module and workflow rows in step with Screen, AppNavigationHost, settings.gradle.kts and
+  GitHub Actions. Each archive needs metadata, a proposal and a completed task list.
 - Update the [evidence table](verification/README.md) when a scenario or its check changes.
   Run `node .github/scripts/check_openspec.mjs` from the repository root. This checks structure,
   inventory and references. Reviewers still compare scenarios with implementation and tests.

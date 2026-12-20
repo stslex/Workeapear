@@ -27,6 +27,9 @@ export function checkArchives(root, index, capabilities, archives) {
   const baselines = new Set()
   for (const { name, totalTasks, completedTasks } of archives) {
     const dir = join(root, 'openspec/changes/archive', name)
+    const proposal = requireContent(join(dir, 'proposal.md'))
+    for (const file of ['.openspec.yaml', 'tasks.md']) requireContent(join(dir, file))
+    if (!totalTasks || totalTasks !== completedTasks) throw Error(`Incomplete tasks in ${name}`)
     const specs = join(dir, 'specs')
     const ids = new Set()
     if (existsSync(specs)) {
@@ -40,13 +43,71 @@ export function checkArchives(root, index, capabilities, archives) {
     }
     if (!/^\d{4}-\d\d-\d\d-baseline-.+/.test(name)) continue
     baselines.add(name)
-    for (const file of ['.openspec.yaml', 'design.md', 'tasks.md']) requireContent(join(dir, file))
-    if (!totalTasks || totalTasks !== completedTasks) throw Error(`Incomplete tasks in ${name}`)
-    compare(name, matches(requireContent(join(dir, 'proposal.md')), /^- `([^`]+)`:/gm), ids)
+    requireContent(join(dir, 'design.md'))
+    compare(name, matches(proposal, /^- `([^`]+)`:/gm), ids)
   }
   const missing = [...capabilities].filter(id => !captured.has(id))
   if (missing.length) throw Error(`Capabilities without archived specs: ${missing}`)
   compare('Baseline', matches(index, /\]\(changes\/archive\/([^/]+-baseline-[^/]+)\/design\.md\)/g), baselines)
+}
+
+export function checkCapabilities(index, capabilities) {
+  compare('Capability', matches(index, /\]\(specs\/([^()\s]+)\/spec\.md\)/g), capabilities)
+}
+
+function ownershipRows(index, heading, capabilities) {
+  const sections = index.split(/^[ \t]*##[ \t]+/m).filter(text => text.split('\n', 1)[0].trim() === heading)
+  if (!sections.length) throw Error(`Missing section: ${heading}`)
+  if (sections.length > 1) throw Error(`Duplicate section: ${heading}`)
+  const [header, divider, ...rows] = sections[0].split('\n').map(line => line.trim()).filter(line => line.startsWith('|'))
+  if (!/^\|[^|`]+\|[^|`]+\|$/.test(header) || !/^\|\s*-{3,}\s*\|\s*-{3,}\s*\|$/.test(divider)) {
+    throw Error(`Invalid table: ${heading}`)
+  }
+  return rows.map(line => {
+    const match = /^\|\s*([^|]+?)\s*\|\s*([^|]*)\|$/.exec(line)
+    if (!match) throw Error(`Invalid ${heading} row: ${line}`)
+    const [, owner, contracts] = match
+    const ids = contracts.split(',').map(cell => /^`([^`]+)`$/.exec(cell.trim())?.[1])
+    if (ids.some(id => !capabilities.has(id))) throw Error(`Invalid contract IDs for ${owner}: ${contracts}`)
+    return owner
+  })
+}
+
+function graphName(route) {
+  const aliases = {
+    Training: 'singleTrainingsGraph',
+    ExerciseImage: 'imageViewerGraph',
+    'PlanEditor.Existing': 'planEditorGraph',
+  }
+  return aliases[route] ?? route[0].toLowerCase() + route.slice(1).replaceAll('.', '') + 'Graph'
+}
+
+export function checkRoutes(index, capabilities, screen, registry, host) {
+  const code = text => text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ')
+  const registered = matches(code(registry), /^\s*subclass\(Screen\.([\w.]+)::class\)/gm)
+  const source = code(screen)
+  const declaration = /^\s*data\s+(?:object|class)\s+(\w+)\s*(?:\([^)]*\))?\s*:\s*(\w+)/gm
+  const leaves = [...source.matchAll(declaration)].map(([, name, parent]) =>
+    parent === 'Screen' ? name : `${parent}.${name}`)
+  if (leaves.length !== matches(source, /^\s*data\s+(?:object|class)\s+(\w+)/gm).length) {
+    throw Error('Unsupported Screen declaration')
+  }
+  compare('Screen', registered, new Set(leaves))
+  const routes = registered.map(route => route.replace(/^BottomBar\./, ''))
+  const graphs = matches(code(host), /^\s*([a-z]\w*Graph)\s*\(/gm)
+  const expected = new Set(routes.map(graphName))
+  if (expected.size !== routes.length) throw Error('Multiple routes map to the same graph')
+  compare('Navigation host', graphs, expected)
+  compare('Entry point', ownershipRows(index, 'Entry points', capabilities), new Set(routes))
+}
+
+export function checkCoverageLinks(root, index) {
+  for (const link of matches(index, /\]\(([^)]+)\)/g)) {
+    const [file] = link.split('#')
+    if (file && !/^https?:\/\//.test(file) && !existsSync(join(root, 'openspec', file))) {
+      throw Error(`Broken coverage link: ${link}`)
+    }
+  }
 }
 
 function checkSource(root, sources, evidence, where) {
@@ -63,6 +124,7 @@ function checkSource(root, sources, evidence, where) {
 }
 
 export function checkScenarios(root, inventory) {
+  root = realpathSync(root)
   const expected = new Set()
   for (const [id, titles] of inventory) {
     for (const title of titles) {
@@ -77,7 +139,8 @@ export function checkScenarios(root, inventory) {
   for (const page of readdirSync(tables).sort()) {
     if (!page.endsWith('.md') || page === 'README.md') continue
     let id
-    for (const [number, line] of read(join(tables, page)).split(/\r?\n/).entries()) {
+    for (const [number, raw] of read(join(tables, page)).split(/\r?\n/).entries()) {
+      const line = raw.trim()
       const where = `${page}:${number + 1}`
       if (line.startsWith('## ')) {
         id = /^## \[([^\]]+)\]\(\.\.\/specs\/\1\/spec\.md\)$/.exec(line)?.[1]
@@ -98,32 +161,32 @@ export function checkScenarios(root, inventory) {
 }
 
 function check() {
-  const root = process.cwd()
+  const root = realpathSync(process.cwd())
   const report = cli('doctor')
-  if (!report.root.healthy || resolve(report.root.path) !== root) throw Error(JSON.stringify(report))
-  const index = read('openspec/coverage.md')
+  if (!report.root.healthy || realpathSync(report.root.path) !== root) throw Error(JSON.stringify(report))
+  const index = read('openspec/coverage.md').replaceAll('\r\n', '\n')
   const capabilities = new Set(cli('list', '--specs').specs.map(s => s.id))
-  compare('Capability', matches(index, /\]\(specs\/([^()\s]+)\/spec\.md\)/g), capabilities)
+  checkCapabilities(index, capabilities)
+  checkCoverageLinks(root, index)
+  const navigation = 'core/ui/navigation/src/commonMain/kotlin/io/github/stslex/workeeper/core/ui/navigation'
+  checkRoutes(index, capabilities, read(join(navigation, 'Screen.kt')), read(join(navigation, 'ScreenSerialization.kt')),
+    read('app/common/src/commonMain/kotlin/io/github/stslex/workeeper/host/AppNavigationHost.kt'))
   const modules = new Set(matches(read('settings.gradle.kts'), /^include\("(:[^"]+)"\)/gm))
-  compare('Gradle module', matches(index, /^\| `(:[^`]+)` \|/gm), modules)
+  const moduleRows = ownershipRows(index, 'Module ownership', capabilities)
+  compare('Gradle module', moduleRows.map(owner => /^`(:[^`]+)`$/.exec(owner)?.[1]), modules)
   const workflows = new Set(readdirSync('.github/workflows').filter(name => /\.ya?ml$/.test(name)))
-  compare('Workflow', matches(index, /\]\(\.\.\/\.github\/workflows\/([^()]+)\)/g), workflows)
-  checkArchives(root, index, capabilities, cli('list', '--archived').changes)
+  const workflowRows = ownershipRows(index, 'Workflow ownership', capabilities)
+  compare('Workflow', workflowRows.map(owner => /^\[[^\]]+\]\(\.\.\/\.github\/workflows\/([^()]+)\)$/.exec(owner)?.[1]), workflows)
+  const archives = cli('list', '--archived').changes
+  const dirs = readdirSync('openspec/changes/archive', { withFileTypes: true }).filter(dir => dir.isDirectory())
+  compare('Archive', archives.map(change => change.name), new Set(dirs.map(dir => dir.name)))
+  checkArchives(root, index, capabilities, archives)
   const inventory = new Map()
   for (const id of capabilities) {
     const { requirements } = cli('show', id, '--type', 'spec')
     inventory.set(id, requirements.flatMap(r => r.scenarios.map(s => s.name)))
   }
   const scenarios = checkScenarios(root, inventory)
-  for (const [, owner, contracts] of index.matchAll(/^\| ([^|\n]+) \| ([^|\n]+) \|$/gm)) {
-    const ids = matches(contracts, /`([^`]+)`/g)
-    if ((/^(`:|\[)/.test(owner) || ids.length) && (!ids.length || ids.some(id => !capabilities.has(id)))) {
-      throw Error(`Invalid contract IDs for ${owner}: ${ids}`)
-    }
-  }
-  for (const file of matches(index, /\]\(([^)#]+)\)/g)) {
-    if (!file.startsWith('https://') && !existsSync(join('openspec', file))) throw Error(`Broken coverage link: ${file}`)
-  }
   for (const scope of ['--all', '--archived']) {
     execFileSync('openspec', ['validate', scope, '--strict', '--no-interactive'], { stdio: 'inherit' })
   }

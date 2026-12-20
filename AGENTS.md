@@ -224,7 +224,10 @@ in the lower PR, and that moves the base of everything above it.**
   the branch **below you**, not `dev` — see "Current focus". Rebasing changes that baseline too, so
   a shell-gate green from before the rebase is void with the rest.
 
-## Parallel work — one worktree per task, in `.claude/worktrees/`, gone once its PR closes
+## Parallel work
+
+OpenSpec edits run one at a time in the existing checkout. The worktree rules below
+apply to other parallel tasks.
 
 A task that runs alongside another gets a **git worktree inside the main checkout**, in the
 gitignored `.claude/worktrees/`:
@@ -273,9 +276,9 @@ that way is on the wrong base until rebased.
 
 Use the pinned [Graphify workflow](documentation/graphify.md) for repository-wide, multi-hop
 dependency and blast-radius discovery; use `rg` for exact local text and file searches. The
-committed graph is an advisory snapshot and may be stale: source code and canonical
-`documentation/` override it, and `INFERRED` or `AMBIGUOUS` edges are never sufficient evidence by
-themselves. Verify decision-critical claims against source. Run `query`, `path`, and `explain`
+committed graph is advisory. Source code, `openspec/specs/` for transferred requirements
+and `documentation/` for procedures and remaining contracts take precedence. Verify
+`INFERRED` and `AMBIGUOUS` edges against source. Run `query`, `path`, and `explain`
 through the repository wrapper; do not refresh/update the graph, install Graphify hooks, or stage
 additional Graphify outputs. Any refresh requires the separately approved maintenance
 specification described in the canonical workflow.
@@ -371,6 +374,13 @@ canonical consumer is `LiveWorkoutInteractor.loadSession`. See
 These are Claude Code-shaped skill files. Other agents can read them as procedural recipes for
 the same tasks:
 
+- [`openspec`](.agents/skills/openspec/SKILL.md) covers project configuration and workflow selection.
+  Use [`openspec-explore`](.agents/skills/openspec-explore/SKILL.md) for investigation,
+  [`openspec-propose`](.agents/skills/openspec-propose/SKILL.md) for a proposal and
+  [`openspec-update-change`](.agents/skills/openspec-update-change/SKILL.md) for revisions.
+  Use [`openspec-apply-change`](.agents/skills/openspec-apply-change/SKILL.md) for approved tasks,
+  [`openspec-sync-specs`](.agents/skills/openspec-sync-specs/SKILL.md) to update the current specs and
+  [`openspec-archive-change`](.agents/skills/openspec-archive-change/SKILL.md) to close a reviewed change.
 - [`add-feature`](.claude/skills/add-feature.md) — scaffold a new `feature/<name>` module.
 - [`write-handler-test`](.claude/skills/write-handler-test.md) — JUnit 5 unit test for an MVI
   handler or `*StoreImpl`.
@@ -396,6 +406,8 @@ relevant skill file before making changes.
 
 Use this mapping:
 
+- For OpenSpec work, follow the matching recipe above. The project skills in
+  `.agents/skills/` are also linked under `.claude/skills/` and `.hermes/skills/`.
 - New feature or `feature/<name>` module work: `.claude/skills/add-feature.md`
 - JUnit 5 tests for MVI handlers or `*StoreImpl`: `.claude/skills/write-handler-test.md`
 - Repository / data-layer unit tests against a real in-memory Room database:
@@ -443,9 +455,11 @@ If no listed skill applies, continue with the normal repository instructions.
 ## Current focus
 
 - `master` is the release branch; ongoing work targets `dev`.
-- UI tests (`ui_tests.yml`) run weekly (Mondays 05:00 UTC, against `dev`; the cron activates
-  once the workflow reaches `master` with a release) and on manual dispatch; they do not
-  gate PRs.
+- `openspec.yml` runs the inventory tests and strict validation on PRs, pushes to `dev`
+  or `master`, and manual dispatch. Reproduce with `node --test .github/scripts/test_check_openspec.mjs`
+  and `node .github/scripts/check_openspec.mjs`.
+- `ui_tests.yml` supports manual dispatch and calls from other workflows. Its weekly run
+  tests `dev` on Mondays at 05:00 UTC once the schedule reaches `master`. UI tests do not gate PRs.
 - `mockup_gate.yml` runs `documentation/mockups/shell_gate.rb` on every PR except those into
   `master`, plus its `--target f52462c7` known negative, which must go red. Editing
   `documentation/mockups/pass2d.html` **or** `AppColors.kt` can red it; reproduce with

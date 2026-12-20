@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require_relative "workflow_expressions"
 
 class StagedSelectionTest < DisposableRepoTest
@@ -60,6 +61,72 @@ class ContributorWorkflowTest < WorkflowTest
     assert_nil @build.fetch("on").fetch("pull_request")
     steps = unconditional_steps(@jobs.fetch("android-static-analysis"))
     %w[detekt lintDebug].each { |task| gradle_step(steps, task) }
+  end
+
+  def needs_ruby?(run)
+    run.to_s.gsub("\\\n", " ").lines.any? do |line|
+      next false if line.lstrip.start_with?("#")
+
+      line.match?(/(?:^|[\s;&|(])(?:ruby|fastlane|bundle\s+(?:config|install|exec))\b/) ||
+        line.match?(%r{\./gradlew\s+.*?(?<!\S)(?::app:wear:)?(?:testDebugUnitTest|verifyEmulatorAcceptanceRunner)\b})
+    end
+  end
+
+  def test_ruby_command_detection
+    ["ruby -e 'puts 1'", "ruby \\\n  helper.rb", "bundle exec fastlane deploy_wear",
+     "./gradlew testDebugUnitTest", "./gradlew --continue :app:wear:verifyEmulatorAcceptanceRunner"].each do |run|
+      assert needs_ruby?(run), run
+    end
+    refute needs_ruby?("# ruby helper.rb\n./gradlew :feature:home:testDebugUnitTest")
+  end
+
+  def test_workflow_helpers_run_after_ruby_setup
+    Dir.glob("#{ROOT}/.github/workflows/*.{yml,yaml}").each do |file|
+      YAML.safe_load_file(file).fetch("jobs").each do |name, job|
+        steps = job.fetch("steps", [])
+        first = steps.index { |step| needs_ruby?(step["run"]) }
+        next unless first
+
+        setup = steps.take(first).find { |step| step["uses"] == "ruby/setup-ruby@v1" }
+        refute_nil setup, "#{file}/#{name} runs a helper without Ruby setup"
+        unconditional(setup)
+        assert_equal "3.3", setup.dig("with", "ruby-version"), "#{file}/#{name}"
+      end
+    end
+  end
+
+  def test_aggregate_rejects_missing_and_unsuccessful_producers
+    aggregate = @jobs.fetch("build")
+    producers = %w[android-unit-tests android-assembly-goldens android-static-analysis]
+    assert_equal producers.sort, aggregate.fetch("needs").sort
+    assert_equal "always()", aggregate.fetch("if")
+    step = only(aggregate.fetch("steps")) { |s| s.dig("env", "NEEDS_JSON") == '${{ toJSON(needs) }}' }
+    unconditional(step)
+    passing = producers.to_h { |name| [name, { "result" => "success" }] }
+    execute = lambda do |needs|
+      Open3.capture2e({ "NEEDS_JSON" => JSON.generate(needs) }, "bash", "-eo", "pipefail", "-c", step.fetch("run"))
+    end
+    output, status = execute.call(passing)
+    assert status.success?, output
+    producers.each do |name|
+      [passing.except(name), passing.merge(name => { "result" => "skipped" }),
+       passing.merge(name => { "result" => "failure" })].each do |needs|
+        output, status = execute.call(needs)
+        refute status.success?, needs.inspect
+        assert_includes output, "a Linux producer did not succeed"
+      end
+    end
+  end
+
+  def test_master_guard_rejects_direct_feature_branches
+    guard = workflow("pr_guard")
+    assert_equal ["master"], guard.dig("on", "pull_request", "branches")
+    step = only(unconditional_steps(guard.dig("jobs", "pr_guard"))) { |s| s.dig("env", "HEAD_REF") == '${{ github.head_ref }}' }
+    { "feature/example" => false, "release/release-v.1.2.3" => true }.each do |branch, expected|
+      output, status = Open3.capture2e({ "HEAD_REF" => branch }, "bash", "-e", "-c", step.fetch("run"))
+      assert_equal expected, status.success?, output
+      assert_includes output, "Only release/" unless expected
+    end
   end
 
   def test_native_miss_builds_on_pr_without_publishing

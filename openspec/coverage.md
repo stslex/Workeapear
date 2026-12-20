@@ -82,6 +82,8 @@ Use the [scenario matrix](verification/README.md) to find individual checks and 
 ## Entry points
 
 The shared routes below are registered in [AppNavigationHost](../app/common/src/commonMain/kotlin/io/github/stslex/workeeper/host/AppNavigationHost.kt).
+The inventory checks [Screen](../core/ui/navigation/src/commonMain/kotlin/io/github/stslex/workeeper/core/ui/navigation/Screen.kt)
+and its [serialization registry](../core/ui/navigation/src/commonMain/kotlin/io/github/stslex/workeeper/core/ui/navigation/ScreenSerialization.kt).
 Route arguments, restoration and result delivery also use `navigation` and `navigation-ownership`.
 
 | Route | Primary behavior |
@@ -154,8 +156,10 @@ maps implementation entry points to the catalog. Contracts may span several modu
 
 The [convention build](../build-logic/convention) owns `kmp-targets`, `kmp-ownership`,
 `android-build` and verification tasks. The [standalone Kotlin checks](../lint-rules/project-checks)
-verify APK manifests, Wear transport boundaries, tracked files and iOS telemetry for
-`android-build`, `static-analysis`, `pr-verification` and `telemetry`.
+verify APK manifests and iOS telemetry for `android-build` and `telemetry`.
+The unified PR job runs [PersonalDataGate](../lint-rules/project-checks/src/main/kotlin/PersonalDataGate.kt)
+and [WearTransportGate](../lint-rules/project-checks/src/main/kotlin/WearTransportGate.kt)
+under `static-analysis`. See the [source checks](verification/engineering.md#static-analysis).
 The [native app](../iosApp) owns iOS scene and
 media integration. [Fastlane](../fastlane/Fastfile) participates in `production-delivery`.
 
@@ -163,7 +167,7 @@ media integration. [Fastlane](../fastlane/Fastfile) participates in `production-
 
 | GitHub Actions workflow | Contract IDs |
 | --- | --- |
-| [android_build_unified](../.github/workflows/android_build_unified.yml) | `pr-verification`, `test-evidence`, `platform-verification` |
+| [android_build_unified](../.github/workflows/android_build_unified.yml) | `pr-verification`, `static-analysis`, `test-evidence`, `platform-verification` |
 | [mockup_gate](../.github/workflows/mockup_gate.yml) | `pr-verification` |
 | [ui_tests](../.github/workflows/ui_tests.yml) | `ui-verification` |
 | [ios_ui_tests](../.github/workflows/ios_ui_tests.yml) | `ui-verification`, `platform-verification` |

@@ -50,7 +50,7 @@
 
 | Scenario | Coverage | Check or procedure | Evidence and limits |
 | --- | --- | --- | --- |
-| Missing target | Automated | [VerifyKmpNativeTargets.kt](../../build-logic/convention/src/main/kotlin/VerifyKmpNativeTargets.kt) `fun verify()` | The verifier requires exact nonempty equality between required and configured Native targets. |
+| Missing target | Automated | [KmpNativeTargetsTest.kt](../../build-logic/convention/src/test/kotlin/KmpNativeTargetsTest.kt) `missingConfiguredTargetFailsThePolicyCheck` | TestKit removes a required Native target and expects the policy check to fail. |
 | Platform seam | Automated | [StoreProcessorSceneIosTest.kt](../../core/ui/mvi/src/iosTest/kotlin/io/github/stslex/workeeper/core/ui/mvi/StoreProcessorSceneIosTest.kt) `platformUsesTheIosPerformanceBackend` | Checks iOS actual backend identity. AndroidPerformanceProviderTest exercises the Android implementation of the same common seam. |
 | Default method | Automated | [ScreenSerializationTest.kt](../../core/ui/navigation/src/androidHostTest/kotlin/io/github/stslex/workeeper/core/ui/navigation/ScreenSerializationTest.kt) `every concrete Screen leaf round-trips through the production registry` | Reflection requires Java default methods and rejects generated DefaultImpls classes. |
 | Detached alias | Automated | [KmpNativeTargetsTest.kt](../../build-logic/convention/src/test/kotlin/KmpNativeTargetsTest.kt) `existingAliasWithoutItsTestDependencyFails` | Removing the host dependency fails verification with the expected alias diagnostic. |
@@ -63,7 +63,7 @@
 | --- | --- | --- | --- |
 | Orphan file | Automated | [KmpNativeTargetsTest.kt](../../build-logic/convention/src/test/kotlin/KmpNativeTargetsTest.kt) `orphanedTrackedKotlinFailsSourceOwnership` | A tracked file under a misspelled source root fails the ownership task. |
 | Narrowed dependency | Automated | [KmpNativeTargetsTest.kt](../../build-logic/convention/src/test/kotlin/KmpNativeTargetsTest.kt) `requiredApiEdgeDoesNotAcceptAnImplementationDeclaration` | The fixture requires an API edge and fails when given only an implementation edge. |
-| Resource moved | Automated | [VerifyKmpResourceContracts.kt](../../build-logic/convention/src/main/kotlin/VerifyKmpResourceContracts.kt) `fun verify()` | For protected catalogs the verifier compares each module with its declared keys and rejects foreign owners. |
+| Resource moved | Automated | [KmpResourceContractsTest.kt](../../build-logic/convention/src/test/kotlin/KmpResourceContractsTest.kt) `movingRequiredStringToAnotherModuleFails` | Moving a required string to an unrelated module leaves the declared owner's catalog incomplete. TestKit checks the diagnostic. |
 | Changed placeholder | Automated | [KmpResourceContractsTest.kt](../../build-logic/convention/src/test/kotlin/KmpResourceContractsTest.kt) `changedCopyOrPlaceholderFailsAndRestorationPasses` | Verifies failure on edited content and success after restoration. |
 | Changed protected image | Automated | [KmpResourceContractsTest.kt](../../build-logic/convention/src/test/kotlin/KmpResourceContractsTest.kt) `protectedPngBytesAndMembershipFailOnEachChange` | Exercises byte edits and changes in file membership. |
 
@@ -82,7 +82,7 @@
 | --- | --- | --- | --- |
 | Matched pair | Automated | [AndroidApks.kt](../../lint-rules/project-checks/src/main/kotlin/AndroidApks.kt) `fun main(args: Array<String>)` | Checks both development debug APKs for the expected development package and distinct phone and watch roles. |
 | Store release | Automated | [assert_play_bundle.rb](../../.github/scripts/assert_play_bundle.rb) `def check_manifest(` | The bundle verifier checks the production package and distinct phone and watch manifest properties. |
-| Boundary | Automated | [ConfigureWearApplication.kt](../../build-logic/convention/src/main/kotlin/io/github/stslex/workeeper/ConfigureWearApplication.kt) `private fun wearVersionCode(` | The configuration guard requires the phone code to be strictly below the reserved Wear offset. |
+| Boundary | Automated | [WearVersionCodeTest.kt](../../build-logic/convention/src/test/kotlin/WearVersionCodeTest.kt) `rejectsPhoneCodesAtTheWearOffset` | The last phone code below the offset maps to 1,999,999. A phone code of 1,000,000 fails configuration. |
 | Shipping measurement | Partial | [openspec-acceptance.md](../../documentation/openspec-acceptance.md) `## Shipping measurement` | Inspect the installed variant, dataset and trace. Shipping claims still need human review of release measurements. |
 | Standalone watch | Automated | [assert_play_bundle.rb](../../.github/scripts/assert_play_bundle.rb) `standalone == ["false"]` | The manifest check requires exactly one false value. |
 | Advertising collection | Automated | [assert_play_bundle.rb](../../.github/scripts/assert_play_bundle.rb) `ads.empty? && collection == ["false"]` | The privacy assertion evaluates both conditions for each role. |
@@ -101,6 +101,10 @@
 | Localized label | Automated | [NumericFontFamilyOnLocalizedTextRuleTest.kt](../../lint-rules/src/test/kotlin/io/github/stslex/workeeper/lint_rules/NumericFontFamilyOnLocalizedTextRuleTest.kt) `stringResource rendered in a numeric style is flagged` | The localized text fixture must produce a numeric typography violation. |
 | Substituted preview | Automated | [KmpPreviewContractsTest.kt](../../lint-rules/src/test/kotlin/io/github/stslex/workeeper/lint_rules/KmpPreviewContractsTest.kt) `subject substitution missing subject and wrong theme fail the expected contract` | Compares the extracted preview subject with the expected subject. |
 | Local theme substitute | Automated | [KmpPreviewContractsTest.kt](../../lint-rules/src/test/kotlin/io/github/stslex/workeeper/lint_rules/KmpPreviewContractsTest.kt) `fake local AppTheme cannot satisfy real theme scope` | A same-name declaration cannot bypass the check. |
+| Mixed email addresses | Automated | [ProjectSourceChecksTest.kt](../../lint-rules/project-checks/src/test/kotlin/ProjectSourceChecksTest.kt) `reservedDomainsApplyToOneAddressAtATime` | The scan flags the real address next to a reserved placeholder in both orders. |
+| Copied exception | Automated | [ProjectSourceChecksTest.kt](../../lint-rules/project-checks/src/test/kotlin/ProjectSourceChecksTest.kt) `ownLiteralIsExcusedOnlyForItsExactFileAndValue` | A permitted detector literal fails in a different path and an unexpected address fails in the permitted path. |
+| Tracked Java | Automated | [ProjectSourceChecksTest.kt](../../lint-rules/project-checks/src/test/kotlin/ProjectSourceChecksTest.kt) `javaIsForbiddenEvenWhereKotlinRulesAreDefined` | Both root and lint-rule Java sources fail the transport check. |
+| Suppressed transport rule | Automated | [ProjectSourceChecksTest.kt](../../lint-rules/project-checks/src/test/kotlin/ProjectSourceChecksTest.kt) `suppressionsAreRejectedEvenOnTheFourTransportPaths` | The four approved owners cannot suppress the Wear rule directly or through a rule set. |
 
 ## [test-evidence](../specs/test-evidence/spec.md)
 
@@ -108,7 +112,7 @@
 | --- | --- | --- | --- |
 | Cached result | Automated | [test_local_gates.rb](../../.github/scripts/test_local_gates.rb) `test_reuse_in_any_actionable_task_invalidates_the_run` | Both nonzero cache counts and up-to-date counts invalidate a mutation run, regardless of exit code. Fully executed controls retain their verdicts. |
 | Stale report | Automated | [JUnitIdentityVerifierTest.kt](../../build-logic/convention/src/test/kotlin/JUnitIdentityVerifierTest.kt) `floorModeIgnoresStaleFilesAndEnforcesFloorOnFreshOnly` | Stale XML is excluded and cannot fill a shortage of fresh cases. |
-| Below floor | Automated | [JUnitIdentityVerifier.kt](../../build-logic/convention/src/main/kotlin/io/github/stslex/workeeper/JUnitIdentityVerifier.kt) `private fun validateParsedResults(` | The verifier rejects counts below either configured host minimum after freshness filtering. |
+| Below floor | Automated | [JUnitIdentityVerifierTest.kt](../../build-logic/convention/src/test/kotlin/JUnitIdentityVerifierTest.kt) `floorModeIgnoresStaleFilesAndEnforcesFloorOnFreshOnly` | Stale results cannot make up a shortfall in either fresh suites or test cases. |
 | Missing identity | Automated | [JUnitIdentityVerifierTest.kt](../../build-logic/convention/src/test/kotlin/JUnitIdentityVerifierTest.kt) `rejectsMissingExpectedIdentity` | A successful case with the wrong identity cannot satisfy a named requirement. |
 | Compilation failure | Automated | [test_local_gates.rb](../../.github/scripts/test_local_gates.rb) `test_compiler_error_restores_exact_input_and_invalidates_the_control` | Exercises case on a CRLF fixture with compiler and test failures. Compilation takes priority and the original bytes are restored. |
 
@@ -120,20 +124,20 @@
 | Simulator pass | Partial | [openspec-acceptance.md](../../documentation/openspec-acceptance.md) `## Simulator and hardware` | Compare run destinations and device receipts. Only a hardware run can qualify physical behavior. |
 | Inherited marker | Automated | [InstrumentedSuiteSelectorRuleTest.kt](../../lint-rules/src/test/kotlin/io/github/stslex/workeeper/lint_rules/InstrumentedSuiteSelectorRuleTest.kt) `flags a test whose only suite annotation sits on an abstract base class` | The selector rejects a test relying on its abstract class marker. |
 | Open test class | Automated | [InstrumentedSuiteSelectorRuleTest.kt](../../lint-rules/src/test/kotlin/io/github/stslex/workeeper/lint_rules/InstrumentedSuiteSelectorRuleTest.kt) `flags a test declared in an open class even when the class is annotated` | An open test class with a Smoke annotation still generates one finding. |
-| Missing screenshot execution | Automated | [golden-gate.gradle.kts](../../gradle/golden-gate.gradle.kts) `check(executed >= images)` | The gate subtracts skipped golden cases and requires at least one execution per counted PNG in aggregate. |
+| Missing screenshot execution | Automated | [GoldenLivenessTest.kt](../../build-logic/convention/src/test/kotlin/GoldenLivenessTest.kt) `skippedScreenshotCannotCoverACommittedImage` | TestKit runs the golden gate with two images and one skipped test. It accepts both executions after the skip is removed. |
 
 ## [pr-verification](../specs/pr-verification/spec.md)
 
 | Scenario | Coverage | Check or procedure | Evidence and limits |
 | --- | --- | --- | --- |
-| Missing producer | Automated | [android_build_unified.yml](../../.github/workflows/android_build_unified.yml) `jq -e '(keys ==` | The aggregate asserts the exact Linux producer keys and a successful result for every producer. |
+| Missing producer | Automated | [test_contributor_workflow.rb](../../.github/scripts/test_contributor_workflow.rb) `test_aggregate_rejects_missing_and_unsuccessful_producers` | The aggregate step rejects each missing, failed or skipped Linux producer and accepts the complete successful set. |
 | Swapped artifacts | Automated | [android_build_unified.yml](../../.github/workflows/android_build_unified.yml) `grep -q '^G5 FAIL' swap-control.txt` | The negative control requires the Wear bundle checked as a phone to fail with the watch feature error. |
 | PR | Automated | [test_contributor_workflow.rb](../../.github/scripts/test_contributor_workflow.rb) `test_native_miss_builds_on_pr_without_publishing` | Evaluates the cache decisions for PR misses, verifies the build paths and checks push controls for authorized writers. |
 | Direct dev PR | Automated | [test_ios_workflow.rb](../../.github/scripts/test_ios_workflow.rb) `test_runtime_steps_and_upload_are_full_only` | The compile-only selection includes compilation and build-for-testing while excluding simulator execution. |
 | Ambiguous call | Automated | [test_ios_workflow.rb](../../.github/scripts/test_ios_workflow.rb) `test_only_direct_dev_pr_selects_compile_only` | Overrides, different base branches and reusable callers must select full mode. |
 | Stacked PR | Automated | [test_local_gates.rb](../../.github/scripts/test_local_gates.rb) `test_stacked_branch_and_undeclared_change` | Checks the base_ref to merge-base wiring and runs the root check against a changed token with and without a declaration. |
-| Broken control | Automated | [mockup_gate.yml](../../.github/workflows/mockup_gate.yml) `if [ "$STATUS" -eq 0 ]` | The shell assertion fails the gate if the known negative unexpectedly exits successfully. |
-| Unrelated failure | Automated | [mockup_gate.yml](../../.github/workflows/mockup_gate.yml) `grep -qF 'width=0px→0px'` | The gate requires a navigation check failure and the measured zero width. |
+| Broken control | Automated | [test_local_gates.rb](../../.github/scripts/test_local_gates.rb) `test_workflow_accepts_only_the_measured_zero_width_failure` | The workflow rejects exit zero even when the probe prints the expected failure text. |
+| Unrelated failure | Automated | [test_local_gates.rb](../../.github/scripts/test_local_gates.rb) `test_workflow_accepts_only_the_measured_zero_width_failure` | A failing probe must report both the check 7 failure and the zero-width measurement. |
 
 ## [ui-verification](../specs/ui-verification/spec.md)
 
@@ -149,7 +153,7 @@
 | --- | --- | --- | --- |
 | Dry run | Automated | [test_release_workflows.rb](../../.github/scripts/test_release_workflows.rb) `test_cut_proves_both_branches_and_only_opens_the_verified_release` | Executes dry branch selection and evaluates the PR condition as false. Checks the bump, branch and proof steps remain unconditional. |
 | Normal cut | Automated | [test_release_workflows.rb](../../.github/scripts/test_release_workflows.rb) `test_cut_proves_both_branches_and_only_opens_the_verified_release` | Checks normal branch selection, parent proof ordering and the master PR head. A failed proof suppresses the PR step. |
-| Direct feature branch | Automated | [pr_guard.yml](../../.github/workflows/pr_guard.yml) `if [[ ! "$HEAD_REF" =~ ^release/release-v` | The branch guard exits with failure for source names outside the release version pattern. |
+| Direct feature branch | Automated | [test_contributor_workflow.rb](../../.github/scripts/test_contributor_workflow.rb) `test_master_guard_rejects_direct_feature_branches` | The master guard rejects a feature branch and accepts a correctly named release. |
 | Release integrated | Automated | [test_contributor_workflow.rb](../../.github/scripts/test_contributor_workflow.rb) `test_master_push_proposes_sync_into_dev` | Checks the master push trigger, checkout, synchronization commands and PR action inputs without contacting GitHub. |
 
 ## [production-delivery](../specs/production-delivery/spec.md)
@@ -171,11 +175,13 @@
 | --- | --- | --- | --- |
 | Conflicting prose | Partial | [openspec-acceptance.md](../../documentation/openspec-acceptance.md) `## Conflicting descriptions` | Reconcile the historical tag example with current requirements and DAO fixtures. Intent requires review. |
 | Future behavior | Partial | [openspec-acceptance.md](../../documentation/openspec-acceptance.md) `## Proposed behavior` | Compare proposal and main-spec revisions with implementation and review dates. Approval and timing require review. |
-| New capability | Automated | [check_openspec.mjs](../../.github/scripts/check_openspec.mjs) `function checkArchives` | The checker compares the live CLI inventory with the index and requires archived spec evidence for every current capability. Fixtures reject missing archives. |
-| No inventory | Automated | [check_openspec.mjs](../../.github/scripts/check_openspec.mjs) `function compare(` | The comparison rejects an empty actual inventory even if the index is also empty. |
+| New capability | Automated | [test_check_openspec.mjs](../../.github/scripts/test_check_openspec.mjs) `a new capability needs an index entry and a discoverable archive` | A new capability needs both an index link and archived spec evidence. |
+| No inventory | Automated | [test_check_openspec.mjs](../../.github/scripts/test_check_openspec.mjs) `rejects an empty capability inventory even when the index is empty` | An empty index and empty CLI inventory fail the capability comparison. |
 | Missing evidence row | Automated | [test_check_openspec.mjs](../../.github/scripts/test_check_openspec.mjs) `rejects a missing row` | Removes a scenario entry from a temporary matrix. |
 | Duplicate evidence row | Automated | [test_check_openspec.mjs](../../.github/scripts/test_check_openspec.mjs) `rejects a duplicate row` | Inserts a second entry for the same key. |
 | Stale check reference | Automated | [test_check_openspec.mjs](../../.github/scripts/test_check_openspec.mjs) `rejects a missing anchor` | Changes the referenced test source without changing the table. |
+| Incomplete follow-up | Automated | [test_check_openspec.mjs](../../.github/scripts/test_check_openspec.mjs) `non-baseline archives require artifacts and completed tasks even without spec deltas` | Missing or empty artifacts, no tasks and unfinished tasks all fail. |
+| Unmapped route | Automated | [test_check_openspec.mjs](../../.github/scripts/test_check_openspec.mjs) `entry points require complete contract lists and match registered screens` | Checks missing, duplicate and stale entries, invalid IDs and drift in the registry and host. |
 
 ## [contributor-workflow](../specs/contributor-workflow/spec.md)
 

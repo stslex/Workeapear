@@ -68,6 +68,11 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Pinned SHA: $sha"
 
+      - name: Set up Ruby for verification
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+
       - name: Read versionName/versionCode from TOML
         id: toml
         run: |

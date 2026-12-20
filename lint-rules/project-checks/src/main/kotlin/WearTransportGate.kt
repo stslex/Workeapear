@@ -17,7 +17,7 @@ internal object WearTransportGate {
     )
 
     private val forbidden = Regex(Regex.escape(forbiddenPackage) + "(?![A-Za-z0-9_])")
-    private val suppressCall = Regex("""(?U)@(?:file:)?Suppress\s*\(([^)]*)\)""")
+    private val suppressCall = Regex("""(?U)@(?:file\s*:\s*)?(?:kotlin\s*\.\s*)?Suppress\s*\(""")
     private val silencesGate = Regex(
         "\"(?:detekt[:.])?(?:WearDataLayerApiRule|ForbiddenImport|mvi-architecture|style|ALL|all)\"",
     )
@@ -29,9 +29,11 @@ internal object WearTransportGate {
     private const val LITERAL = "(?:\"\"\"(?s:.*?)\"\"\"|\"(?:[^\"\\\\\\n]++|\\\\[^\\n])*+\")"
     private val literal = Regex(LITERAL)
     private val adjacent = Regex("""(?U)($LITERAL)\s*\+\s*($LITERAL)""")
-    private val grouped = Regex("""(?U)(?<![A-Za-z0-9_)\]])\(\s*($LITERAL)\s*\)""")
+    private val grouped = Regex("""(?U)(?<![A-Za-z0-9_)\]\s])(\s*)\(\s*($LITERAL)\s*\)""")
     private val breakers = Regex("[\"\\\\\n]")
-    private val identifier = Regex("""(?U)\b[A-Za-z_][A-Za-z0-9_]*\b""")
+    // Keep qualified names and annotation prefixes whole when substituting constant references.
+    private const val IDENTIFIER = """[A-Za-z_][A-Za-z0-9_]*"""
+    private val reference = Regex("""${suppressCall.pattern}|\b$IDENTIFIER(?:\s*\.\s*$IDENTIFIER)*+\b""")
     private val declaration = Regex(
         """(?U)\b(?:const\s+val|val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=\s*($LITERAL)""",
     )
@@ -103,8 +105,8 @@ internal object WearTransportGate {
                 val body = body(match.groupValues[1]) + body(match.groupValues[2])
                 "\"" + breakers.replace(body, " ") + "\""
             }
-            // The negative lookbehind protects the argument list in f("a") + ("b").
-            val next = grouped.replace(joined) { it.groupValues[1] }
+            // Keep call and annotation parentheses even when trivia separates them from the name.
+            val next = grouped.replace(joined) { it.groupValues[1] + it.groupValues[2] }
             if (next == current) return current
             current = next
         }
@@ -126,7 +128,7 @@ internal object WearTransportGate {
         val constants = declaration.findAll(current).associate { it.groupValues[1] to it.groupValues[2] }
         if (constants.isEmpty()) return current
         outsideLiterals(current) { code ->
-            identifier.replace(code) { constants[it.value] ?: it.value }
+            reference.replace(code) { constants[it.value] ?: it.value }
         }
     }
 
@@ -149,6 +151,23 @@ internal object WearTransportGate {
         }
     }
 
+    private fun suppressionArguments(text: String, start: Int): String {
+        var index = start
+        var depth = 1
+        while (index < text.length) {
+            when (text[index]) {
+                '"' -> {
+                    index = literal.matchAt(text, index)?.range?.last?.plus(1) ?: (index + 1)
+                    continue
+                }
+                '(' -> depth++
+                ')' -> if (--depth == 0) break
+            }
+            index++
+        }
+        return text.substring(start, index)
+    }
+
     fun violations(path: String, source: String): List<String> {
         if (path.endsWith(".java")) return listOf("$path: tracked Java source; this gate canonicalises Kotlin only")
         if (path.startsWith("lint-rules/")) return emptyList()
@@ -159,7 +178,7 @@ internal object WearTransportGate {
         }
         val packages = if (path in allowlist) emptyList() else packageViolations(path, text)
         val suppressions = suppressCall.findAll(text).mapNotNull { call ->
-            val arguments = call.groupValues[1]
+            val arguments = suppressionArguments(text, call.range.last + 1)
             if (!silencesGate.containsMatchIn(arguments)) return@mapNotNull null
             val line = 1 + text.substring(0, call.range.first).count { it == '\n' }
             "$path:$line: @Suppress(${arguments.trim()}) silences the Wear transport gate"

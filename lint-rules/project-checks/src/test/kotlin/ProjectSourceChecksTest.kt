@@ -32,6 +32,31 @@ class ProjectSourceChecksTest {
     }
 
     @Test
+    fun constantNamesCannotHidePackageSegmentsOrSuppressions() {
+        val packageName = WearTransportGate.forbiddenPackage
+        for (name in packageName.split('.')) {
+            val source = "import $packageName.Wearable\nval $name = \"unused\""
+            assertEquals(1, WearTransportGate.violations("Feature.kt", source).size, name)
+        }
+        val source = "@file:Suppress(TARGET)\nconst val TARGET = \"ALL\"\nval Suppress = \"unused\""
+        assertEquals(1, WearTransportGate.violations("Feature.kt", source).size)
+    }
+
+    @Test
+    fun qualifiedSuppressionsAndParenthesesInArgumentsAreChecked() {
+        for (name in listOf("Suppress", "kotlin.Suppress", "file:kotlin.Suppress")) {
+            for (file in WearTransportGate.allowlist) {
+                val annotation = "@$name(\"other)\", \"detekt:ForbiddenImport\")"
+                assertEquals(1, WearTransportGate.violations(file, annotation).size, annotation)
+                val spaced = "@$name /* reason */ (\"ALL\")"
+                assertEquals(1, WearTransportGate.violations(file, spaced).size, spaced)
+                val other = "@$name(\"other(\")\nval unrelated = \"ALL\""
+                assertTrue(WearTransportGate.violations(file, other).isEmpty(), other)
+            }
+        }
+    }
+
+    @Test
     fun reservedDomainsApplyToOneAddressAtATime() {
         val real = "fixture" + "@" + "company.dev"
         val reserved = listOf(

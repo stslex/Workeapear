@@ -43,6 +43,13 @@ Keep OpenSpec tasks in the existing checkout and serialize their edits there.
 
 These are Claude Code-shaped skill files. Read them as procedural recipes for common tasks:
 
+- [`openspec`](.agents/skills/openspec/SKILL.md) covers project configuration and workflow selection.
+  Use [`openspec-explore`](.agents/skills/openspec-explore/SKILL.md) for investigation,
+  [`openspec-propose`](.agents/skills/openspec-propose/SKILL.md) for a proposal and
+  [`openspec-update-change`](.agents/skills/openspec-update-change/SKILL.md) for revisions.
+  Use [`openspec-apply-change`](.agents/skills/openspec-apply-change/SKILL.md) for approved tasks,
+  [`openspec-sync-specs`](.agents/skills/openspec-sync-specs/SKILL.md) to update the current specs and
+  [`openspec-archive-change`](.agents/skills/openspec-archive-change/SKILL.md) to close a reviewed change.
 - [`add-feature`](.claude/skills/add-feature.md) — scaffold a new `feature/<name>` module.
 - [`write-handler-test`](.claude/skills/write-handler-test.md) — JUnit 5 unit test for an MVI
   handler or `*StoreImpl`.
@@ -56,7 +63,11 @@ These are Claude Code-shaped skill files. Read them as procedural recipes for co
 ## Current focus
 
 - `master` is the release branch; ongoing work targets `dev`.
-- UI tests (`ui_tests.yml`) are `workflow_dispatch`-only and do not gate PRs.
+- `openspec.yml` runs the inventory tests and strict validation on PRs, pushes to `dev`
+  or `master`, and manual dispatch. Reproduce with `node --test .github/scripts/test_check_openspec.mjs`
+  and `node .github/scripts/check_openspec.mjs`.
+- `ui_tests.yml` supports manual dispatch and calls from other workflows. Its weekly run
+  tests `dev` on Mondays at 05:00 UTC once the schedule reaches `master`. UI tests do not gate PRs.
 - `mockup_gate.yml` runs `documentation/mockups/shell_gate.rb` on every PR except those into
   `master`, plus its `--target f52462c7` known negative, which must go red. Editing
   `documentation/mockups/pass2d.html` **or** `AppColors.kt` can red it; reproduce with

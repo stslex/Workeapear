@@ -131,6 +131,23 @@ class MockupBaselineTest < WorkflowTest
     @original = ":root { --ink: #000; }\nbody.light { --ink: #fff; }"
   end
 
+  def test_workflow_accepts_only_the_measured_zero_width_failure
+    steps = workflow("mockup_gate").dig("jobs", "mockup-gate", "steps")
+    control = only(steps) { |step| step["run"].to_s.include?("shell_gate.rb --target f52462c7") }
+    unconditional(control)
+    failure = "  [FAIL] 7  nav pill renders and tracks\nwidth=0px→0px"
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p("#{dir}/documentation/mockups")
+      File.write("#{dir}/documentation/mockups/shell_gate.rb", 'puts ENV.fetch("LOG_TEXT"); exit Integer(ENV.fetch("STATUS_CODE"))')
+      [[1, failure, true], [0, failure, false], [1, "other failure", false],
+       [1, failure.sub("width=0px→0px", "UNMEASURED"), false], [1, "width=0px→0px", false]].each do |code, log, expected|
+        env = { "RUNNER_TEMP" => dir, "STATUS_CODE" => code.to_s, "LOG_TEXT" => log }
+        output, status = Open3.capture2e(env, "bash", "-eo", "pipefail", "-c", control.fetch("run"), chdir: dir)
+        assert_equal expected, status.success?, output
+      end
+    end
+  end
+
   def test_stacked_branch_and_undeclared_change
     steps = workflow("mockup_gate").dig("jobs", "mockup-gate", "steps")
     baseline = only(steps) { |step| step["id"] == "baseline" }

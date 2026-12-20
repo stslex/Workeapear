@@ -16,6 +16,7 @@ context: |
   Source of truth:
   - Read AGENTS.md before starting work.
   - Use openspec/specs/ for current requirements and openspec/coverage.md for ownership.
+  - Check openspec/verification/ for scenario evidence and its limits.
   - Use documentation/ for rationale, procedures, history and contracts awaiting transfer.
   - Verify current behavior against source code and tests.
   - Distinguish historical specifications from active decisions.
@@ -24,7 +25,7 @@ context: |
   - Perform read-only discovery before proposing changes.
   - Require explicit maintainer approval before implementation.
   - Keep implementation and independent review separate.
-  - Work in the existing checkout without creating Git worktrees.
+  - Serialize OpenSpec edits in the existing checkout. Follow AGENTS.md for other parallel tasks.
   - Leave merges to the maintainer. Never release as part of a change.
 
 rules:
@@ -37,7 +38,8 @@ rules:
   design:
     - Explain ownership, alternatives and unresolved discrepancies. Cite stable source symbols and tests.
   tasks:
-    - Include verification for affected platforms and update the coverage index when capability ownership changes.
+    - Include verification for affected platforms and update openspec/coverage.md for changed routes, modules, workflows or capabilities.
+    - Update openspec/verification/ for changed scenarios and checks. Run node .github/scripts/check_openspec.mjs.
 
 operations:
   apply:
@@ -46,3 +48,5 @@ operations:
   archive:
     guidance:
       - Check independent review, completed tasks and synchronized requirements before closing a change.
+      - Update openspec/coverage.md and openspec/verification/ with the synchronized specs.
+      - Run node .github/scripts/check_openspec.mjs against the resulting archive and current inventory.

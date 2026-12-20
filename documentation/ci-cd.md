@@ -45,6 +45,7 @@ design.
 
 1. **Checkout** with `actions/checkout@v4`. Each unified job uses `inputs.ref` for a pinned
    caller revision or `github.sha` for the event commit, including the PR merge commit.
+   Jobs that run Ruby helpers select Ruby 3.3 with `ruby/setup-ruby@v1` before the first helper.
 2. **Decrypt the keystore** (`android-unit-tests`, `android-assembly-goldens`, `release-bundles`).
    The `KEYSTORE` secret is a GPG-encrypted blob; the workflow pipes it through
    `gpg -d --passphrase "$KEYSTORE_PASSPHRASE" --batch keystore.jks.asc`.
@@ -123,8 +124,9 @@ the property out.
 `testDebugUnitTest` is not pure Gradle on this repository: the Wear module's alias depends on
 `:app:wear:verifyEmulatorAcceptanceRunner`, an `Exec` task that runs
 `ruby documentation/wear-emulator-acceptance/run_parser_tests.rb`. The step therefore needs
-Ruby with Minitest and REXML on PATH, and the
-runner verifies an exact identity inventory (`EXPECTED_TESTS`, 65 ids): a missing, renamed or
+Ruby 3.3 with Minitest and REXML on PATH. If Gradle cannot start `ruby` after a local PATH
+change, retry with `--no-daemon` to launch a fresh process in the configured shell.
+The runner verifies an exact identity inventory (`EXPECTED_TESTS`, 65 ids). A missing, renamed or
 extra parser test fails the task before any test runs, and every listed id must leave a passing
 testcase in `app/wear/build/test-results/verifyEmulatorAcceptanceRunner/`.
 
@@ -274,8 +276,9 @@ and a dry run of that exact list runs first: it fails when it schedules zero tas
 bundle task is missing, or when any `uploadCrashlyticsMappingFile*` task is scheduled. The Wear
 variant schedules its upload only with `-PcrashlyticsMappingUpload=true`, which the job never passes.
 
-To reproduce locally. Keep the `-x`: without it a local phone release build uploads its mapping to
-Crashlytics.
+For local checks, put `zip` and `unzip` on PATH to create and inspect the bundle fixtures.
+Keep `-x` in the build command to prevent a local phone release build from uploading its
+mapping to Crashlytics.
 
 ```bash
 ./gradlew :bundletoolClasspath :app:store:bundleRelease :app:wear:bundleStoreRelease \

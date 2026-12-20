@@ -40,6 +40,7 @@ locally with Room.
 
 - Android Studio (latest stable).
 - JDK 21.
+- Ruby 3.3 on `PATH` with Minitest and REXML for the Wear checks run by `testDebugUnitTest`.
 - Android SDK with Build Tools matching the pinned `compileSdk` in
   `gradle/libs.versions.toml`.
 - A device or emulator targeting `minSdk` 28 or newer.

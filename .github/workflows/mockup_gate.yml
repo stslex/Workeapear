@@ -98,6 +98,11 @@ jobs:
           # `fatal: invalid object name` — exit 1, before a single check runs.
           fetch-depth: 0
 
+      - name: Set up Ruby for verification
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+
       # Checks 7 and 8 render the file in a real browser, and they are the only instrument in this
       # repo that can see the class of escape the gate was built for: six structural checks
       # certified the mockup for several rounds while its nav indicator measured zero width. The
