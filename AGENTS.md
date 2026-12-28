@@ -1,8 +1,15 @@
 # Agents project context
 
 Project context for OpenAI Codex / Cursor agents (and any other tool that follows the
-`AGENTS.md` convention) working in this repository. Treat the documents under
-[documentation/](documentation/) as the source of truth; do not duplicate their content here.
+`AGENTS.md` convention) working in this repository.
+
+Use the [OpenSpec index](openspec/coverage.md) to find current requirements in
+[openspec/specs/](openspec/specs/). Read [the change workflow](openspec/README.md)
+before proposing behavior changes. [Documentation](documentation/) owns procedures,
+rationale, historical decisions and areas awaiting transfer. Report conflicts with
+the implementation and tests. Keep planned changes separate from accepted behavior.
+
+Keep OpenSpec tasks in the existing checkout and serialize their edits there.
 
 ## Common Gradle commands
 
@@ -51,7 +58,7 @@ taking 35 min — same green, but only the second is evidence.
 ### Mutating the tree: use the harness. Do not hand-revert.
 
 ```bash
-python3 documentation/mockups/mutation_harness.py \
+ruby documentation/mockups/mutation_harness.rb \
     --file <repo-relative path> \
     --find '<anchor, must match exactly once>' \
     --replace '<what to put in its place>' \
@@ -59,8 +66,8 @@ python3 documentation/mockups/mutation_harness.py \
     --expect RED          # exits non-zero on any other verdict
 ```
 
-That is the whole rule. It snapshots the file's bytes, mutates, runs the gate, and restores in a
-`finally` with a post-restore assertion — **it has no idea what HEAD is, so it cannot lose
+That is the whole rule. It snapshots the file's bytes, mutates, runs the gate, and restores in an
+`ensure` with a post-restore assertion — **it has no idea what HEAD is, so it cannot lose
 uncommitted work.** It also refuses on an anchor that does not match exactly once (exit 2, tree
 untouched), reports a compile failure as `INVALID` rather than `RED`, and refuses a verdict when
 Gradle reports the mutated task `UP-TO-DATE`/`FROM-CACHE`. Registered `CASES` in the same file are
@@ -217,7 +224,10 @@ in the lower PR, and that moves the base of everything above it.**
   the branch **below you**, not `dev` — see "Current focus". Rebasing changes that baseline too, so
   a shell-gate green from before the rebase is void with the rest.
 
-## Parallel work — one worktree per task, in `.claude/worktrees/`, gone once its PR closes
+## Parallel work
+
+OpenSpec edits run one at a time in the existing checkout. The worktree rules below
+apply to other parallel tasks.
 
 A task that runs alongside another gets a **git worktree inside the main checkout**, in the
 gitignored `.claude/worktrees/`:
@@ -266,9 +276,9 @@ that way is on the wrong base until rebased.
 
 Use the pinned [Graphify workflow](documentation/graphify.md) for repository-wide, multi-hop
 dependency and blast-radius discovery; use `rg` for exact local text and file searches. The
-committed graph is an advisory snapshot and may be stale: source code and canonical
-`documentation/` override it, and `INFERRED` or `AMBIGUOUS` edges are never sufficient evidence by
-themselves. Verify decision-critical claims against source. Run `query`, `path`, and `explain`
+committed graph is advisory. Source code, `openspec/specs/` for transferred requirements
+and `documentation/` for procedures and remaining contracts take precedence. Verify
+`INFERRED` and `AMBIGUOUS` edges against source. Run `query`, `path`, and `explain`
 through the repository wrapper; do not refresh/update the graph, install Graphify hooks, or stage
 additional Graphify outputs. Any refresh requires the separately approved maintenance
 specification described in the canonical workflow.
@@ -364,6 +374,13 @@ canonical consumer is `LiveWorkoutInteractor.loadSession`. See
 These are Claude Code-shaped skill files. Other agents can read them as procedural recipes for
 the same tasks:
 
+- [`openspec`](.agents/skills/openspec/SKILL.md) covers project configuration and workflow selection.
+  Use [`openspec-explore`](.agents/skills/openspec-explore/SKILL.md) for investigation,
+  [`openspec-propose`](.agents/skills/openspec-propose/SKILL.md) for a proposal and
+  [`openspec-update-change`](.agents/skills/openspec-update-change/SKILL.md) for revisions.
+  Use [`openspec-apply-change`](.agents/skills/openspec-apply-change/SKILL.md) for approved tasks,
+  [`openspec-sync-specs`](.agents/skills/openspec-sync-specs/SKILL.md) to update the current specs and
+  [`openspec-archive-change`](.agents/skills/openspec-archive-change/SKILL.md) to close a reviewed change.
 - [`add-feature`](.claude/skills/add-feature.md) — scaffold a new `feature/<name>` module.
 - [`write-handler-test`](.claude/skills/write-handler-test.md) — JUnit 5 unit test for an MVI
   handler or `*StoreImpl`.
@@ -389,6 +406,8 @@ relevant skill file before making changes.
 
 Use this mapping:
 
+- For OpenSpec work, follow the matching recipe above. The project skills in
+  `.agents/skills/` are also linked under `.claude/skills/` and `.hermes/skills/`.
 - New feature or `feature/<name>` module work: `.claude/skills/add-feature.md`
 - JUnit 5 tests for MVI handlers or `*StoreImpl`: `.claude/skills/write-handler-test.md`
 - Repository / data-layer unit tests against a real in-memory Room database:
@@ -436,13 +455,15 @@ If no listed skill applies, continue with the normal repository instructions.
 ## Current focus
 
 - `master` is the release branch; ongoing work targets `dev`.
-- UI tests (`ui_tests.yml`) run weekly (Mondays 05:00 UTC, against `dev`; the cron activates
-  once the workflow reaches `master` with a release) and on manual dispatch; they do not
-  gate PRs.
-- `mockup_gate.yml` runs `documentation/mockups/shell_gate.py` on every PR except those into
+- `openspec.yml` runs the inventory tests and strict validation on PRs, pushes to `dev`
+  or `master`, and manual dispatch. Reproduce with `node --test .github/scripts/test_check_openspec.mjs`
+  and `node .github/scripts/check_openspec.mjs`.
+- `ui_tests.yml` supports manual dispatch and calls from other workflows. Its weekly run
+  tests `dev` on Mondays at 05:00 UTC once the schedule reaches `master`. UI tests do not gate PRs.
+- `mockup_gate.yml` runs `documentation/mockups/shell_gate.rb` on every PR except those into
   `master`, plus its `--target f52462c7` known negative, which must go red. Editing
   `documentation/mockups/pass2d.html` **or** `AppColors.kt` can red it; reproduce with
-  `python3 documentation/mockups/shell_gate.py --base "$(git merge-base origin/$PR_BASE HEAD)" -v`,
+  `ruby documentation/mockups/shell_gate.rb --base "$(git merge-base origin/$PR_BASE HEAD)" -v`,
   where `$PR_BASE` is the branch the PR targets — `dev` for most work, but the branch below
   you in a stack, which is what CI uses and is not the same baseline.
   A `:root` token change must be declared with an `Allow-root-change: <names>` commit trailer —

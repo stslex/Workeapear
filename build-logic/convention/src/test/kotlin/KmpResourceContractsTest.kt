@@ -98,6 +98,19 @@ class KmpResourceContractsTest {
     }
 
     @Test
+    fun movingRequiredStringToAnotherModuleFails() {
+        val original = catalog.readText()
+        val entry = original.lineSequence().single { "name=\"core_ui_plan_editor_read_plan_empty\"" in it }
+        val other = fixture.resolve("unrelated/src/main/res/values/strings.xml")
+        other.parentFile.mkdirs()
+        other.writeText("<resources>$entry</resources>")
+        git("add", ".")
+        mutate(catalog, original.replace(entry, "")) {
+            verify("$module: typed resource catalog differs")
+        }
+    }
+
+    @Test
     fun duplicateOwnerDeprecatedKeyAndDisconnectedCatalogFail() {
         val duplicate = fixture.resolve("unrelated/src/main/res/values/strings.xml")
         duplicate.parentFile.mkdirs()

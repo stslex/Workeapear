@@ -2,11 +2,13 @@
 package io.github.stslex.workeeper.core.data.exercise.session
 
 import io.github.stslex.workeeper.core.data.database.common.DbTransitionRunner
+import io.github.stslex.workeeper.core.data.database.converters.PlanSetsConverter
 import io.github.stslex.workeeper.core.data.database.exercise.ExerciseDao
 import io.github.stslex.workeeper.core.data.database.session.SessionStateEntity
 import io.github.stslex.workeeper.core.data.database.sets.PlanSetDataModel
 import io.github.stslex.workeeper.core.data.database.sets.SetTypeDataModel
 import io.github.stslex.workeeper.core.data.database.testfixtures.RepositoryTestEnv
+import io.github.stslex.workeeper.core.data.exercise.training.TrainingExerciseRepositoryImpl
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -184,6 +186,42 @@ internal class SessionRepositoryImplFinishAtomicDbTest {
             assertTrue(rawPlan.contains("\"weight\":95.0"))
             assertTrue(rawPlan.contains("\"type\":\"FAILURE\""))
         }
+
+    @Test
+    fun `finishSessionAtomic replaces three planned sets with one on reload`() = runTest {
+        val training = env.seedTraining(name = "Push", isAdhoc = false)
+        val exercise = env.seedExercise(name = "Bench", isAdhoc = false)
+        val previous = List(3) { PlanSetDataModel(weight = 90.0, reps = 5, type = SetTypeDataModel.WORK) }
+        env.seedTrainingExercise(
+            trainingUuid = training.uuid,
+            exerciseUuid = exercise.uuid,
+            position = 0,
+            planSets = PlanSetsConverter.toJson(previous),
+        )
+        val session = env.seedSession(trainingUuid = training.uuid)
+        val update = PlanUpdate(
+            trainingUuid = training.uuid.toString(),
+            exerciseUuid = exercise.uuid.toString(),
+            isAdhoc = false,
+            newPlan = listOf(PlanSetDataModel(weight = 100.0, reps = 7, type = SetTypeDataModel.WORK)),
+        )
+        val plans = TrainingExerciseRepositoryImpl(
+            dao = env.trainingExerciseDao,
+            transition = env.transition,
+            ioDispatcher = UnconfinedTestDispatcher(),
+        )
+        suspend fun reload() = plans.getPlans(update.trainingUuid, listOf(update.exerciseUuid))[update.exerciseUuid]
+        assertEquals(previous, reload())
+
+        val applied = repository.finishSessionAtomic(
+            sessionUuid = session.uuid.toString(),
+            finishedAt = 5_000L,
+            planUpdates = listOf(update),
+        )
+
+        assertTrue(applied)
+        assertEquals(update.newPlan, reload())
+    }
 
     @Test
     fun `finishSessionAtomic applies plan updates for adhoc exercises against last_adhoc_sets`() = runTest {

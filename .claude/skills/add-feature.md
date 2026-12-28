@@ -17,7 +17,8 @@ description: Scaffold a new `feature/<name>` Gradle module that follows the proj
 - The feature has a name in kebab-case (e.g. `workout-history`).
 - The corresponding `Screen` route does not yet exist in
   `core/ui/navigation/src/commonMain/kotlin/io/github/stslex/workeeper/core/ui/navigation/Screen.kt`.
-- These docs are the source of truth for everything below — read them before scaffolding:
+- Find the current contracts in [OpenSpec](../../openspec/coverage.md) and follow the
+  [change workflow](../../openspec/README.md) for new behavior. Read these implementation guides:
   - [documentation/architecture.md](../../documentation/architecture.md) — module map, MVI
     contract, [Dependency injection (Metro)](../../documentation/architecture.md#dependency-injection-metro),
     [Navigation](../../documentation/architecture.md#navigation).
@@ -194,6 +195,10 @@ one extension.
 
 4. Register the module:
    - `include(":feature:<name>")` in `settings.gradle.kts`.
+   - Add the module and its contract IDs under **Module ownership** in
+     [openspec/coverage.md](../../openspec/coverage.md). Add each shared destination under
+     **Entry points**. Sync approved specs, index new capabilities and add a row for each
+     new scenario in [openspec/verification/](../../openspec/verification/README.md).
    - `implementation(project(":feature:<name>"))` in `app/app/build.gradle.kts` — the
      contributed `@GraphExtension.Factory` only merges into `AppGraph` from `:app`'s compile
      classpath.
@@ -766,6 +771,8 @@ Preview functions are `private` and named `<ComponentName>Preview` (or
 ## Verification
 
 ```bash
+node --test .github/scripts/test_check_openspec.mjs
+node .github/scripts/check_openspec.mjs
 ./gradlew :feature:<name>:detekt :feature:<name>:lintDebug --no-configuration-cache
 ./gradlew :feature:<name>:assembleDebug
 ./gradlew :feature:<name>:testDebugUnitTest

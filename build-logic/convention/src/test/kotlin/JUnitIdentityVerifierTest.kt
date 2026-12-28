@@ -252,6 +252,9 @@ class JUnitIdentityVerifierTest {
         assertEquals(2, passingVerdict.testcases)
         assertEquals(1, passingVerdict.ignoredStaleFiles)
 
+        assertFailsWith("below minimumSuites=2") {
+            JUnitIdentityVerifier.verifyModule(floor.copy(minimumSuites = 2))
+        }
         assertFailsWith("below minimumTestcases=3") {
             JUnitIdentityVerifier.verifyModule(floor.copy(minimumTestcases = 3))
         }

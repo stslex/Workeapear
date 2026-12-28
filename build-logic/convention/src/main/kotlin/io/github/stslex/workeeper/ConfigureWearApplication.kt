@@ -98,7 +98,7 @@ internal fun Project.configureWearApplication() {
     }
 }
 
-private fun wearVersionCode(tomlVersionCode: Int): Int {
+internal fun wearVersionCode(tomlVersionCode: Int): Int {
     check(tomlVersionCode < WEAR_VERSION_CODE_OFFSET) {
         "TOML versionCode $tomlVersionCode must be below $WEAR_VERSION_CODE_OFFSET: the Wear versionCode " +
             "is $WEAR_VERSION_CODE_OFFSET + versionCode and would collide with the phone's range. " +
