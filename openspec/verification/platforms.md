@@ -52,6 +52,7 @@
 | Invalid training identifier | Automated | [IosRuntimeTest.kt](../../app/ios/src/iosTest/kotlin/io/github/stslex/workeeper/app/ios/IosRuntimeTest.kt) `invalidTrainingUuidRejectsStagingBeforeThePickerCanReadIt` | Rejects a structurally intact snapshot before staging completes, reads the original picker rows and accepts a valid replacement. |
 | Interrupted rollback copy | Automated | [IosReplacementPreflightTest.kt](../../app/ios/src/iosTest/kotlin/io/github/stslex/workeeper/app/ios/IosReplacementPreflightTest.kt) `rollbackReclaimsOnlyItsOwnPartialBeforeValidationAndCapacity` | Checks unsafe entries, directory sync failure, retained ownership, constrained replay and the unrelated partial. |
 | Earlier failure masks success | Automated | [IosRuntimeTest.kt](../../app/ios/src/iosTest/kotlin/io/github/stslex/workeeper/app/ios/IosRuntimeTest.kt) `olderFailureDismissalPreservesTheNewerSuccessOutbox` | Defers journal acknowledgement and checks exact owner, stale tap rejection and final delivery. |
+| Larger undo image | Automated | [IosReplacementPreflightTest.kt](../../app/ios/src/iosTest/kotlin/io/github/stslex/workeeper/app/ios/IosReplacementPreflightTest.kt) `largerUndoNeedsPostRenameValidationSpace` | Tests the former one-copy limit, one byte below the peak and the exact boundary. Replays compensation and checks the opposite size ordering. |
 
 ## [wear-controller](../specs/wear-controller/spec.md)
 

@@ -75,12 +75,16 @@ internal class IosRestoreFiles(
     fun removeRollbackPartial(ref: UndoRef) = removeLivePartials(undo(ref))
 
     private fun removeLivePartials(vararg sources: String) {
-        val descriptor = open(liveDirectory, O_RDONLY or O_DIRECTORY or O_NOFOLLOW)
-        if (descriptor < 0 && errno == ENOENT) return
-        installEpochDescriptor(descriptor, "open directory", liveDirectory) { live ->
+        withLiveDirectoryIfPresent { live ->
             sources.forEach { removeRegular(live, "$it.creating") }
             check(io.syncDirectory(live) == 0) { "Cannot sync live directory: $errno" }
         }
+    }
+
+    private fun <T> withLiveDirectoryIfPresent(block: (Int) -> T): T? {
+        val descriptor = open(liveDirectory, O_RDONLY or O_DIRECTORY or O_NOFOLLOW)
+        if (descriptor < 0 && errno == ENOENT) return null
+        return installEpochDescriptor(descriptor, "open directory", liveDirectory, block)
     }
 
     fun stage(input: String, ref: RestoreSourceRef) {
@@ -132,7 +136,9 @@ internal class IosRestoreFiles(
 
     fun hasRollbackCapacity(ref: UndoRef): Boolean = directory(assets) { owned ->
         val undoSize = fileSize(owned, undo(ref))
-        hasRestoreCapacity(io.availableBytes(assets), undoSize)
+        val liveSize = withLiveDirectoryIfPresent { regularSizeOrNull(it, AppDatabase.NAME) } ?: 0L
+        // After rename only the outgoing live file can offset the next validation copy.
+        hasRestoreCapacity(io.availableBytes(assets), undoSize, (undoSize - liveSize).coerceAtLeast(0L))
     }
 
     fun checkRollbackCapacity(ref: UndoRef) {
@@ -184,16 +190,19 @@ private val sidecars = listOf("-wal", "-shm", "-journal")
 private fun <T> directory(path: String, block: (Int) -> T): T =
     installEpochDescriptor(open(path, O_RDONLY or O_DIRECTORY or O_NOFOLLOW), "open directory", path, block)
 
-private fun existsRegular(directory: Int, name: String): Boolean = memScoped {
+private fun existsRegular(directory: Int, name: String) = regularSizeOrNull(directory, name) != null
+
+private fun regularSizeOrNull(directory: Int, name: String): Long? = memScoped {
     val metadata = alloc<stat>()
     if (fstatat(directory, name, metadata.ptr, AT_SYMLINK_NOFOLLOW) != 0) {
         check(errno == ENOENT) { "Cannot inspect $name: $errno" }
-        false
+        null
     } else {
         check(metadata.st_mode.toInt() and S_IFMT == S_IFREG && metadata.st_nlink.toInt() == 1) {
             "Unsafe database file $name"
         }
-        true
+        check(metadata.st_size >= 0L) { "Invalid database file size" }
+        metadata.st_size
     }
 }
 

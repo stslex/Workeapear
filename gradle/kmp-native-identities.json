@@ -1366,6 +1366,7 @@
     "io.github.stslex.workeeper.app.ios.IosReplacementPreflightTest": [
       "largerStagedCopyNeedsPostRenameValidationSpace",
       "largerOriginalNeedsUndoValidationSpace",
+      "largerUndoNeedsPostRenameValidationSpace",
       "rollbackReclaimsOnlyItsOwnPartialBeforeValidationAndCapacity",
       "capacityHandlesEqualityOneByteShortAndOverflow",
       "cleanupRemovesOnlyIssuedCopySlotsAndKeepsActiveUndo",

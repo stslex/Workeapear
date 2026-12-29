@@ -391,6 +391,42 @@ class IosReplacementPreflightTest {
     }
 
     @Test
+    fun largerUndoNeedsPostRenameValidationSpace() = scenario {
+        BundledSQLiteDriver().open(files.livePath).use { db ->
+            db.execSQL("UPDATE training_table SET description = hex(zeroblob(65536))")
+            db.execSQL("VACUUM")
+            db.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
+        prepare()
+        files.install(files.staged(source))
+
+        fun size(path: String) = checkNotNull(FileSystem.SYSTEM.metadata(path.toPath()).size)
+        val undoSize = size("${files.assets}/${files.undo(undo)}")
+        val liveSize = size(files.livePath)
+        assertTrue(undoSize > liveSize)
+        val margin = 16L * 1024 * 1024
+        var available = undoSize + margin
+        val limited = IosRestoreFiles(object : IosRestoreSyscalls by DarwinRestoreSyscalls {
+            override fun availableBytes(path: String) = available
+        }) { supportRoot }
+
+        assertTrue(!limited.hasRollbackCapacity(undo))
+        val peak = undoSize + (undoSize - liveSize) + margin
+        available = peak - 1
+        assertTrue(!limited.hasRollbackCapacity(undo))
+        available = peak
+        assertTrue(limited.hasRollbackCapacity(undo))
+        assertCompensation(replayWith(limited).reconcile())
+
+        val priorSize = size("${files.assets}/${files.undo(prior)}")
+        assertTrue(size(files.livePath) > priorSize)
+        available = priorSize + margin - 1
+        assertTrue(!limited.hasRollbackCapacity(prior))
+        available = priorSize + margin
+        assertTrue(limited.hasRollbackCapacity(prior))
+    }
+
+    @Test
     fun pinnedWalReaderPreventsCheckpointUntilItDrains() = scenario {
         val db = buildIosDatabaseAt(files.livePath, allowCreate = false)
         try {

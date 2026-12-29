@@ -12,7 +12,8 @@ See [verification notes](../documentation/openspec-baseline.md) for gaps and tar
 Use the [scenario matrix](verification/README.md) to find individual checks and their limits.
 
 The [iOS replacement design](changes/archive/2026-12-29-harden-ios-replacement/design.md) covers
-recovery admission and the installed replacement checks.
+recovery admission and the installed replacement checks. See also the
+[rollback capacity calculation](changes/archive/2026-12-29-verify-ios-undo-capacity/design.md).
 
 ## Workouts and application screens
 
