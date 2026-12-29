@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package io.github.stslex.workeeper.app.ios
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_NOFOLLOW
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
+import io.github.stslex.workeeper.app.common.di.AppUiPhase
 import io.github.stslex.workeeper.core.core.images.ImageStorage
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreProtocolRead
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreTerminal
@@ -20,8 +25,23 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.test.fail
+
+private class Draft : ViewModel() {
+    var note = ""
+    var cleared = false
+
+    override fun onCleared() {
+        cleared = true
+    }
+}
+
+private fun IosRuntime.draft() = ViewModelProvider.create(
+    assertIs<AppUiPhase.Generation>(appUiPhases.value).viewModelStoreOwner,
+    viewModelFactory { initializer { Draft() } },
+)[Draft::class]
 
 internal suspend fun verifyDamagedOriginalAdmission(images: ImageStorage) {
     val sandbox = IosRestoreTestSandbox()
@@ -140,12 +160,19 @@ internal suspend fun verifyHealthyOriginalAdmission(images: ImageStorage) {
         runtime().whileStarted {
             val original = assertNotNull(currentId())
             withDatabase { sandbox.seed(it, "A with late write") }
+            val draft = draft().apply { note = "unsaved" }
+            val room = withDatabase { it }
             val result = replace(original, sandbox.snapshot("B"), sandbox.context)
             val rejected = assertIs<IosReplacementResult.Rejected>(result)
             assertContains(rejected.reason.message.orEmpty(), "Insufficient restore capacity")
             assertEquals(1, failures)
             assertEquals(listOf(IosReplacementBarrier.Staged), barriers)
             inspectPreclaimAdmission(sandbox, original).assertHealthy()
+            assertEquals(original, currentId())
+            assertSame(room, withDatabase(original) { it })
+            assertSame(draft, draft())
+            assertFalse(draft.cleared)
+            assertEquals("unsaved", draft.note)
             openRecovery(assertNotNull(currentId()))
             retry().join()
             inspectPreclaimAdmission(sandbox, original).assertHealthy()

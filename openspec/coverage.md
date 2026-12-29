@@ -11,6 +11,9 @@ Drive and the Wear companion require Android. A reference to a test is evidence 
 See [verification notes](../documentation/openspec-baseline.md) for gaps and targeted checks.
 Use the [scenario matrix](verification/README.md) to find individual checks and their limits.
 
+The [iOS replacement design](changes/archive/2026-12-29-harden-ios-replacement/design.md) covers
+recovery admission and the installed replacement checks.
+
 ## Workouts and application screens
 
 [Scenario evidence for workouts and screens](verification/workouts.md)

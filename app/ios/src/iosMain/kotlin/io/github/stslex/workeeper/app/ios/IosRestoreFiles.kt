@@ -72,13 +72,14 @@ internal class IosRestoreFiles(
         removeLivePartials(stage, undo)
     }
 
-    private fun removeLivePartials(staged: String, undo: String) {
+    fun removeRollbackPartial(ref: UndoRef) = removeLivePartials(undo(ref))
+
+    private fun removeLivePartials(vararg sources: String) {
         val descriptor = open(liveDirectory, O_RDONLY or O_DIRECTORY or O_NOFOLLOW)
         if (descriptor < 0 && errno == ENOENT) return
         installEpochDescriptor(descriptor, "open directory", liveDirectory) { live ->
-            removeRegular(live, "$staged.creating")
-            removeRegular(live, "$undo.creating")
-            check(fsync(live) == 0)
+            sources.forEach { removeRegular(live, "$it.creating") }
+            check(io.syncDirectory(live) == 0) { "Cannot sync live directory: $errno" }
         }
     }
 
@@ -119,7 +120,11 @@ internal class IosRestoreFiles(
     fun captureUndo(source: RestoreSourceRef, ref: UndoRef) {
         directory(assets) { owned ->
             directory(liveDirectory) { live ->
-                checkCapacity(fileSize(live, AppDatabase.NAME), fileSize(owned, staged(source)))
+                val liveSize = fileSize(live, AppDatabase.NAME)
+                val stagedSize = fileSize(owned, staged(source))
+                // Either image may need two simultaneous copies. Keep the terms separate for overflow safety.
+                val larger = maxOf(liveSize, stagedSize)
+                requireRestoreCapacity(io.availableBytes(assets), larger, larger)
                 publishCopy(io, live, AppDatabase.NAME, owned, undo(ref), replace = false)
             }
         }
@@ -153,10 +158,6 @@ internal class IosRestoreFiles(
         directory(liveDirectory) { live ->
             publishCopy(io, owned, name, live, AppDatabase.NAME, replace = true)
         }
-    }
-
-    private fun checkCapacity(vararg sizes: Long) {
-        requireRestoreCapacity(io.availableBytes(assets), *sizes)
     }
 }
 

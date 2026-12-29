@@ -185,7 +185,7 @@ internal class IosRuntime(
 
     fun refresh(generationId: Int) = submit {
         if (currentId() == generationId) {
-            sealAndRetire()
+            quiesce(retire = true)
             armCandidate(allowCreate = false)
             admitCandidate()
         }
@@ -216,34 +216,24 @@ internal class IosRuntime(
     }
 
     private suspend fun recover(allowCreate: Boolean) {
-        sealAndRetire()
+        quiesce(retire = true)
         staging.finish()
         room.discardRejectedCandidate()
         replacement.activate(null, allowCreate)
     }
 
-    private suspend fun sealAndRetire() {
-        phases.value = AppUiPhase.Transitioning
-        problem.value = null
-        generation?.let { retire(it) }
-    }
-
     internal suspend fun quiesceForReplacement(original: Int): AppDatabase {
         check(currentId() == original)
-        sealAndRetire()
+        quiesce(retire = false)
         return checkNotNull(database)
     }
 
-    internal suspend fun resumeAfterRejection(original: Int, cause: Throwable) {
-        val old = generation
+    internal fun resumeAfterRejection(original: Int, cause: Throwable) {
         runCatching {
-            if (old == null) {
-                armCandidate(allowCreate = false)
-            } else {
-                check(old.id == original && !old.clearing && old.lifetime.isActive)
-                gate.reopen(original)
-                users.reopen(original)
-            }
+            val old = checkNotNull(generation)
+            check(old.id == original && !old.clearing && old.lifetime.isActive)
+            gate.reopen(original)
+            users.reopen(original)
             admitCandidate()
         }.onFailure { failure ->
             failure.addSuppressed(cause)
@@ -306,13 +296,22 @@ internal class IosRuntime(
         phases.value = AppUiPhase.Generation(next.id, next)
     }
 
-    private suspend fun retire(old: Generation) {
+    private suspend fun quiesce(retire: Boolean) {
+        phases.value = AppUiPhase.Transitioning
+        problem.value = null
+        val old = generation ?: return
         val collectors = old.collectors.toList()
         collectors.forEach { it.cancel() }
         withTimeout(deadlineMillis) { collectors.joinAll() }
         check(gate.awaitRetired(old.id, deadlineMillis)) { "UI admission drain timed out" }
-        check(users.awaitRetired(old.id, deadlineMillis)) { "Database admission drain timed out" }
+        if (!users.awaitRetired(old.id, deadlineMillis)) throw IosDatabaseDrainTimeout()
         withTimeout(deadlineMillis) { SnackbarManager.fenceResolves() }
+        if (retire) retireQuiescedGeneration(old.id)
+    }
+
+    internal suspend fun retireQuiescedGeneration(original: Int) {
+        val old = checkNotNull(generation)
+        check(old.id == original && currentId() == null)
         old.clearing = true
         old.viewModelStore.clear()
         withTimeout(deadlineMillis) { old.lifetime.cancelAndJoin() }
@@ -321,7 +320,7 @@ internal class IosRuntime(
     }
 
     fun dispose() = submit {
-        sealAndRetire()
+        quiesce(retire = true)
         staging.finish()
         closeDatabase()
         isDisposed = true

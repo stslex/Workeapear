@@ -146,6 +146,8 @@
 | Manual all | Automated | [test_ios_workflow.rb](../../.github/scripts/test_ios_workflow.rb) `test_manual_all_selects_only_android_suites` | Evaluates the three real dispatch conditions with all and requires both Android suites and no installed iOS suite. |
 | Interrupted replacement | Automated | [test_kmp_native_replacement_trial.rb](../../.github/scripts/test_kmp_native_replacement_trial.rb) `test_missing_evidence_cannot_be_rebuilt_from_the_case` | Missing deployment evidence or an absent relaunch checkpoint invalidates the crash trial. |
 | Device links | Automated | [VerifyKmpIosDeviceLinksTask.kt](../../build-logic/convention/src/main/kotlin/io/github/stslex/workeeper/VerifyKmpIosDeviceLinksTask.kt) `fun verify()` | The verifier inspects fresh device executables and reports only the number of verified binaries. |
+| Lease timeout attribution | Automated | [IosRuntimeTest.kt](../../app/ios/src/iosTest/kotlin/io/github/stslex/workeeper/app/ios/IosRuntimeTest.kt) `onlyAStagedReplacementBlockedByDatabaseUsersProvesLeaseTimeout` | Exercises the warm fixture predicate with missing input, UI timeout, a held lease and a subsequent restore. Installed Warm also checks successor admission. |
+| Invocation interval | Automated | [test_kmp_native_replacement_trial.rb](../../.github/scripts/test_kmp_native_replacement_trial.rb) `test_xctest_interval_must_be_ordered_and_inside_this_launch` | Synthetic XCTest results cover boundaries, stale and reversed intervals. Companion tests reject missing or nonfinite fields and overlap with a previous trial. |
 
 ## [release-branches](../specs/release-branches/spec.md)
 

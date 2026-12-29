@@ -219,12 +219,15 @@ module RunIosApp
     plan = IosTestPlan.only(products.glob("*.xctestrun"))
     app = products / "Debug-iphonesimulator/Workeeper.app"
     cases = {}
+    previous_finish = nil
     points = IosReplacementCrashes::POINTS.keys
     ["Warm", *points].each do |point|
       folder = evidence / point
       folder.mkdir
       device("replacement-#{point}", runtime) do |udid|
-        cases[point] = IosReplacementCrashes.trial(udid, app, plan, folder, nonce, tree, point, method(:views))
+        cases[point] = IosReplacementCrashes.trial(udid, app, plan, folder, nonce, tree, point, method(:views),
+                                                  previous_finish: previous_finish)
+        previous_finish = cases[point].fetch("xctest_finish")
         (folder / "case.json").write(JSON.pretty_generate(cases[point]))
         puts "Installed #{point} passed on #{udid}"
       end

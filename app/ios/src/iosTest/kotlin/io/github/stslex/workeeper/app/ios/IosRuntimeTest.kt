@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import io.github.stslex.workeeper.app.common.di.AppUiPhase
 import io.github.stslex.workeeper.core.core.images.ImageRef
 import io.github.stslex.workeeper.core.core.images.ImageStorage
@@ -24,6 +26,8 @@ import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialog
 import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialogUserAction
 import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialogUserChoice
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -642,6 +646,151 @@ class IosRuntimeTest {
             assertEquals("B", runtime.withDatabase { it.trainingDao.getById(sandbox.row)?.name })
             assertEquals(listOf(pending.terminalOutbox, pending.terminalOutbox), publications)
             assertNull(assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state.terminalOutbox)
+        } finally {
+            runtime.dispose().join()
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun invalidTrainingUuidRejectsStagingBeforeThePickerCanReadIt() = onMain {
+        val sandbox = IosRestoreTestSandbox()
+        val barriers = mutableListOf<IosReplacementBarrier>()
+        val runtime = IosRuntime(
+            StartupImages,
+            { false },
+            sandbox::open,
+            storage = sandbox.storage(),
+            barrier = { point, _ -> barriers += point },
+        )
+        try {
+            sandbox.create()
+            runtime.start().join()
+            runtime.withDatabase { sandbox.seed(it, "A") }
+            val id = assertNotNull(runtime.currentId())
+            val incoming = sandbox.snapshot("B")
+            withContext(Dispatchers.IO) {
+                val path = sandbox.files.assets + "/" + incoming
+                BundledSQLiteDriver().open(path).use { db ->
+                    db.execSQL("UPDATE training_table SET uuid = 'not-a-uuid'")
+                    db.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+                }
+                assertEquals(sandbox.context.backupSchemaVersion, inspectSnapshot(path))
+            }
+            val result = runtime.replace(id, incoming, sandbox.context)
+            assertIs<IosReplacementResult.Rejected>(result)
+            assertTrue(barriers.isEmpty())
+            val state = assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state
+            assertNull(state.attempt)
+            assertNull(state.activeUndo)
+            assertNull(state.terminalOutbox)
+            val template = runtime.withDatabase(id) { it.trainingDao.observeRecentTemplates(5).first().single() }
+            assertEquals(sandbox.row, template.uuid)
+            assertEquals("A", template.name)
+            assertIs<IosReplacementResult.Serving>(runtime.replace(id, sandbox.snapshot("C"), sandbox.context))
+        } finally {
+            runtime.dispose().join()
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun olderFailureDismissalPreservesTheNewerSuccessOutbox() = onMain {
+        val sandbox = IosRestoreTestSandbox()
+        val acknowledgements = mutableListOf<RestoreOwnerId>()
+        val protocol = object : RestoreStateRepository by sandbox.journal {
+            override suspend fun acknowledgeTerminal(owner: RestoreOwnerId): Boolean {
+                acknowledgements += owner
+                return acknowledgements.size > 1 && sandbox.journal.acknowledgeTerminal(owner)
+            }
+        }
+        val runtime = IosRuntime(StartupImages, { false }, sandbox::open, storage = sandbox.storage(protocol))
+        val old = AppDialog.RestoreFailure(BackupErrorCode.Unknown, newRestoreOwner())
+        suspend fun dismiss(dialog: AppDialog) {
+            val choice = AppDialogUserChoice(dialog, AppDialogUserAction.Acknowledge)
+            runtime.react(assertNotNull(runtime.currentId()), choice).join()
+        }
+        suspend fun pending() =
+            assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state.terminalOutbox
+        try {
+            sandbox.create()
+            runtime.start().join()
+            runtime.withDatabase { sandbox.seed(it, "A") }
+            runtime.servingGraph().appDialogRepository.publish(old)
+            val result = runtime.replace(assertNotNull(runtime.currentId()), sandbox.snapshot("B"), sandbox.context)
+            val owner = assertIs<IosReplacementResult.CommittedWithEffectsPending>(result).owner
+            val dialogs = runtime.servingGraph().appDialogRepository
+            assertEquals(old, dialogs.currentDialog.first())
+            dismiss(old)
+            val success = assertIs<AppDialog.RestoreSuccess>(dialogs.currentDialog.first())
+            assertEquals(owner, success.terminalOwner)
+            dismiss(old)
+            assertEquals(success, dialogs.currentDialog.first())
+            assertEquals(owner, pending()?.owner)
+            assertEquals(listOf(owner), acknowledgements)
+            dismiss(success)
+            assertNull(pending())
+            assertNull(dialogs.currentDialog.first())
+            assertEquals(listOf(owner, owner), acknowledgements)
+        } finally {
+            runtime.dispose().join()
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun onlyAStagedReplacementBlockedByDatabaseUsersProvesLeaseTimeout() = onMain {
+        val sandbox = IosRestoreTestSandbox()
+        val staged = mutableListOf<RestoreOwnerId>()
+        val runtime = IosRuntime(
+            StartupImages,
+            { false },
+            sandbox::open,
+            deadlineMillis = 1_500,
+            storage = sandbox.storage(),
+            barrier = { point, owner -> if (point == IosReplacementBarrier.Staged) staged += owner },
+        )
+        try {
+            sandbox.create()
+            runtime.start().join()
+            runtime.withDatabase { sandbox.seed(it, "A") }
+            val id = assertNotNull(runtime.currentId())
+            val missing = "snapshot-${Uuid.random()}.db"
+            val early = assertIs<IosReplacementResult.Rejected>(runtime.replace(id, missing, sandbox.context))
+            assertFalse(early.isDatabaseDrainTimeout(id, runtime.currentId(), staged.lastOrNull()))
+            assertTrue(staged.isEmpty())
+            val incoming = sandbox.snapshot("B")
+            val ui = assertNotNull(runtime.admitUiGeneration(id))
+            try {
+                val blocked = assertIs<IosReplacementResult.Rejected>(runtime.replace(id, incoming, sandbox.context))
+                assertContains(blocked.reason.message.orEmpty(), "UI admission drain timed out")
+                assertFalse(blocked.isDatabaseDrainTimeout(id, runtime.currentId(), staged.lastOrNull()))
+            } finally {
+                runtime.releaseUiGeneration(ui)
+            }
+            coroutineScope {
+                val entered = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val reader = async {
+                    runtime.withDatabase(id) { db ->
+                        entered.complete(Unit)
+                        release.await()
+                        db.trainingDao.getById(sandbox.row)?.name
+                    }
+                }
+                try {
+                    entered.await()
+                    val held = assertIs<IosReplacementResult.Rejected>(runtime.replace(id, incoming, sandbox.context))
+                    assertEquals(held.owner, staged.last())
+                    assertTrue(held.isDatabaseDrainTimeout(id, runtime.currentId(), staged.lastOrNull()))
+                    assertFalse(held.isDatabaseDrainTimeout(id, null, held.owner))
+                    assertFalse(held.isDatabaseDrainTimeout(id, id, newRestoreOwner()))
+                } finally {
+                    release.complete(Unit)
+                }
+                assertEquals("A", reader.await())
+            }
+            assertIs<IosReplacementResult.Serving>(runtime.replace(id, incoming, sandbox.context))
         } finally {
             runtime.dispose().join()
             sandbox.close()

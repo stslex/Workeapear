@@ -40,6 +40,7 @@ import platform.Foundation.NSURL
 import platform.posix.ENOSPC
 import platform.posix.set_posix_errno
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertIs
@@ -90,6 +91,57 @@ class IosReplacementPreflightTest {
         assertEquals("A with late write", label())
         assertCompensation(final)
         assertTrue(!FileSystem.SYSTEM.exists(temporary))
+    }
+
+    @Test
+    fun rollbackReclaimsOnlyItsOwnPartialBeforeValidationAndCapacity() = scenario {
+        prepare()
+        files.install(files.staged(source))
+        val rollback = claimCompensation()
+        val fs = FileSystem.SYSTEM
+        val partial = files.liveDirectory.toPath() / "${files.undo(undo)}.creating"
+        val sibling = files.liveDirectory.toPath() / "${files.undo(prior)}.creating"
+        val image = files.assets.toPath() / files.undo(undo)
+        val prefix = fs.read(image) { readByteString(4096) }
+        fs.write(sibling) { write(prefix) }
+        val limit = checkNotNull(fs.metadata(image).size) + 16L * 1024 * 1024
+        var checked = false
+        var failSync = true
+        val io = object : IosRestoreSyscalls by DarwinRestoreSyscalls {
+            override fun syncDirectory(dir: Int): Int =
+                if (failSync) -1 else DarwinRestoreSyscalls.syncDirectory(dir)
+
+            override fun availableBytes(path: String): Long {
+                checked = true
+                return limit - (fs.metadataOrNull(partial)?.size ?: 0L)
+            }
+
+            override fun writeBytes(fd: Int, source: CPointer<ByteVar>, size: ULong): Long {
+                if (!checked) check(!fs.exists(partial)) { "Partial still occupies validation space" }
+                return DarwinRestoreSyscalls.writeBytes(fd, source, size)
+            }
+        }
+        val constrained = replayWith(IosRestoreFiles(io) { supportRoot })
+        fs.createDirectory(partial)
+        val unsafe = assertFails { constrained.reconcile() }
+        assertContains(unsafe.message.orEmpty(), "Unsafe database file")
+        assertTrue(fs.metadata(partial).isDirectory)
+        assertEquals(rollback, replay.current().attempt)
+        assertEquals(prefix, fs.read(image) { readByteString(4096) })
+        fs.delete(partial)
+        fs.write(partial) { write(prefix) }
+        val unsynced = assertFails { constrained.reconcile() }
+        assertContains(unsynced.message.orEmpty(), "Cannot sync live directory")
+        assertTrue(!checked && !fs.exists(partial))
+        assertEquals(rollback, replay.current().attempt)
+        assertEquals(prefix, fs.read(image) { readByteString(4096) })
+        failSync = false
+        fs.write(partial) { write(prefix) }
+        assertCompensation(constrained.reconcile())
+        assertTrue(checked)
+        assertTrue(!fs.exists(partial))
+        assertEquals(prefix, fs.read(sibling) { readByteString() })
+        assertEquals("A with late write", label())
     }
 
     @Test
@@ -329,6 +381,16 @@ class IosReplacementPreflightTest {
     }
 
     @Test
+    fun largerStagedCopyNeedsPostRenameValidationSpace() = scenario {
+        verifyPeakCapacity(files.assets + "/" + files.staged(source))
+    }
+
+    @Test
+    fun largerOriginalNeedsUndoValidationSpace() = scenario {
+        verifyPeakCapacity(files.livePath)
+    }
+
+    @Test
     fun pinnedWalReaderPreventsCheckpointUntilItDrains() = scenario {
         val db = buildIosDatabaseAt(files.livePath, allowCreate = false)
         try {
@@ -464,14 +526,39 @@ class IosReplacementPreflightTest {
         val prior = UndoRef(newRestoreOwner())
         private val row = Uuid.random()
         private val context = RestoreInProgressContext(APP_DATABASE_VERSION, 1, "fixture", 2)
-        private val validation = IosStagingValidation(CoroutineScope(job + Dispatchers.IO), 10_000, files)
-        val replay = IosReplacementPreflight(
+        val replay = replayWith(files)
+
+        fun replayWith(files: IosRestoreFiles) = IosReplacementPreflight(
             journal,
             files,
-            validation,
+            IosStagingValidation(CoroutineScope(job + Dispatchers.IO), 10_000, files),
             { room.verified(false) },
             room::close,
         ) { _, _ -> }
+
+        suspend fun verifyPeakCapacity(larger: String) {
+            BundledSQLiteDriver().open(larger).use { db ->
+                db.execSQL("UPDATE training_table SET description = hex(zeroblob(65536))")
+                db.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+            }
+            fun size(path: String) = checkNotNull(FileSystem.SYSTEM.metadata(path.toPath()).size)
+            val live = size(files.livePath)
+            val staged = size(files.assets + "/" + files.staged(source))
+            assertTrue(live != staged && size(larger) == maxOf(live, staged))
+            val peak = 2 * maxOf(live, staged) + 16L * 1024 * 1024
+            var available = peak - 1
+            val limited = IosRestoreFiles(object : IosRestoreSyscalls by DarwinRestoreSyscalls {
+                override fun availableBytes(path: String) = available
+            }) { root }
+            val failure = assertFails { limited.captureUndo(source, undo) }
+            assertContains(failure.message.orEmpty(), "Insufficient restore capacity")
+            assertTrue(!files.existingAsset(files.undo(undo)))
+            assertNull(replay.current().attempt)
+            assertEquals(prior, replay.current().activeUndo?.ref)
+            available = peak
+            limited.captureUndo(source, undo)
+            assertTrue(files.existingAsset(files.undo(undo)))
+        }
 
         suspend fun restoreLiveRoomAccess() {
             candidateOpenPath = files.livePath

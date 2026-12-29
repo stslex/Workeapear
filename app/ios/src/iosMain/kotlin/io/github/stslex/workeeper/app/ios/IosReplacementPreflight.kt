@@ -107,6 +107,10 @@ internal class IosReplacementPreflight(
         if (attempt.origin == RestoreAttempt.RollbackOrigin.UserUndo) {
             check(state.activeUndo?.ref == attempt.sourceRef)
         }
+        if (attempt.phase == RestoreAttempt.Phase.Prepared) {
+            // Even the previous pointer's validation copy may need the space held by this partial.
+            withContext(Dispatchers.IO) { files.removeRollbackPartial(attempt.sourceRef) }
+        }
         if (state.activeUndo?.ref != attempt.sourceRef) validatePointer(state)
         if (attempt.phase == RestoreAttempt.Phase.Prepared) {
             val name = files.undo(attempt.sourceRef)

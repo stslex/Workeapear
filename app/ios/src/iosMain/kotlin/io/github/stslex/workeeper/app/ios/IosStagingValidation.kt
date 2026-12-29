@@ -10,11 +10,13 @@ import io.github.stslex.workeeper.core.core.logger.Log
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreOwnerId
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreSourceRef
 import io.github.stslex.workeeper.core.data.backup.api.restore.UndoRef
+import io.github.stslex.workeeper.core.data.database.AppDatabase
 import io.github.stslex.workeeper.core.data.database.buildIosDatabaseAt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
+import kotlin.uuid.Uuid
 
 internal class IosStagingValidation(
     private val process: CoroutineScope,
@@ -53,22 +55,35 @@ internal class IosStagingValidation(
                 files.removeValidation(owner)
                 copy()
             }
-            val room = IosRoomOwner(process, deadline, queryRoom = { db ->
+            owned.verify(path) { db ->
                 db.useReaderConnection { it.usePrepared("SELECT 1") { row -> check(row.step()) } }
-            }) { buildIosDatabaseAt(path, allowCreate = false) }
-            owned.room = room
-            room.verified(allowCreate = false)
-            room.close()
+            }
+            owned.room?.close()
             // A matching identity skips Room's generated schema check. Force it only on the private copy.
             withContext(Dispatchers.IO) {
                 BundledSQLiteDriver().open(path, SQLITE_OPEN_READWRITE or SQLITE_OPEN_NOFOLLOW).use {
                     it.execSQL("DROP TABLE IF EXISTS room_master_table")
                 }
             }
-            room.verified(allowCreate = false)
+            // Query training rows only after Room can report structural errors for compensation.
+            owned.verify(path) { db ->
+                db.useReaderConnection { connection ->
+                    connection.usePrepared("SELECT uuid FROM training_table") { rows ->
+                        while (rows.step()) Uuid.parse(rows.getText(0))
+                    }
+                }
+            }
         } finally {
             finish()
         }
+    }
+
+    private suspend fun Probe.verify(path: String, query: suspend (AppDatabase) -> Unit) {
+        val candidate = IosRoomOwner(process, deadline, queryRoom = query) {
+            buildIosDatabaseAt(path, allowCreate = false)
+        }
+        room = candidate
+        candidate.verified(allowCreate = false)
     }
 
     suspend fun finish() {

@@ -1288,6 +1288,9 @@
   },
   "app:ios": {
     "io.github.stslex.workeeper.app.ios.IosRuntimeTest": [
+      "onlyAStagedReplacementBlockedByDatabaseUsersProvesLeaseTimeout",
+      "invalidTrainingUuidRejectsStagingBeforeThePickerCanReadIt",
+      "olderFailureDismissalPreservesTheNewerSuccessOutbox",
       "directExerciseReadHoldsFirstLeaseThroughChildCleanup",
       "refreshDrainsExactUiAndDatabaseUsersBeforePublishing",
       "navigationOpensDatabaseIndependentRecovery",
@@ -1361,6 +1364,9 @@
       "productionGraphsDispatchSystemBackOnlyWhileIntercepting"
     ],
     "io.github.stslex.workeeper.app.ios.IosReplacementPreflightTest": [
+      "largerStagedCopyNeedsPostRenameValidationSpace",
+      "largerOriginalNeedsUndoValidationSpace",
+      "rollbackReclaimsOnlyItsOwnPartialBeforeValidationAndCapacity",
       "capacityHandlesEqualityOneByteShortAndOverflow",
       "cleanupRemovesOnlyIssuedCopySlotsAndKeepsActiveUndo",
       "committedCompensationFinalizesWithoutConsumedSource",

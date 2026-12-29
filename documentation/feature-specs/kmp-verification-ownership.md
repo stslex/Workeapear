@@ -245,8 +245,9 @@ and installed-app evidence.
     or booted, no Native test executable is linked and no runtime evidence is produced.
   - **Full.** Other PRs, pushes to `dev` or `master`, manual unified runs, reusable calls
     and uncertain contexts select `:verifyKmpIosSimulatorTests :compileKmpIosDeviceTargets`.
-    All 21 simulator suites run on one owned simulator. The job checks fresh XML for 1,039
-    identities and the two-process installation epoch proof, and uploads runtime evidence.
+    All 21 simulator suites run on one owned simulator. The job checks fresh XML for the
+    [required identities](../../gradle/kmp-native-identities.json) and the two-process installation
+    epoch proof, and uploads runtime evidence.
     `with_ios_simulator.sh` owns the simulator's lifetime and deletes it on exit.
 - **Release and manual iOS UI suite.** `ios_ui_tests.yml` owns `:verifyKmpIosDeviceLinks`
   (21 fresh `IOS` binaries via `vtool`), `prove_ios_install_epoch_sync.rb` and

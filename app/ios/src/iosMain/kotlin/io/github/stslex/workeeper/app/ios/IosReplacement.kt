@@ -73,6 +73,7 @@ internal class IosReplacement(
             }
             host.staging.verifyUndo(undo)
             check(journal.beginAttempt(attempt)) { "Restore claim is ambiguous" }
+            host.retireQuiescedGeneration(original)
             barrier(IosReplacementBarrier.Prepared, owner)
             host.closeDatabase()
             withContext(Dispatchers.IO) { files.install(files.staged(source)) }
@@ -155,6 +156,14 @@ internal class IosReplacement(
         val state = replay.current()
         check(state.attempt == null)
         state.terminalOutbox?.let { terminal ->
+            val olderFailure = dialog is AppDialog.RestoreFailure &&
+                dialog.terminalOwner != null && dialog.terminalOwner != terminal.owner
+            if (olderFailure && terminal is RestoreTerminal.RestoreSucceeded &&
+                choice.action == AppDialogUserAction.Acknowledge
+            ) {
+                graph.dialogObserver.acknowledgeReaction(dialog)
+                return
+            }
             if (terminal.toDialog() != dialog || acknowledgeDelivered(terminal) != null) return
         }
         when (choice.action) {
@@ -187,6 +196,7 @@ internal class IosReplacement(
                     return
                 }
                 check(journal.beginAttempt(undo))
+                host.retireQuiescedGeneration(original)
                 activate(undo.id)
                 return
             }
@@ -201,6 +211,14 @@ internal fun RestoreTerminal.toDialog(): AppDialog = when (this) {
     is RestoreTerminal.RestoreFailed -> AppDialog.RestoreFailure(reason, owner)
     is RestoreTerminal.UndoSucceeded -> AppDialog.UndoRestoreSuccess(owner)
 }
+
+internal class IosDatabaseDrainTimeout : IllegalStateException("Database admission drain timed out")
+
+internal fun IosReplacementResult.Rejected.isDatabaseDrainTimeout(
+    original: Int,
+    current: Int?,
+    stagedOwner: RestoreOwnerId?,
+): Boolean = reason is IosDatabaseDrainTimeout && current == original && owner == stagedOwner
 
 internal sealed interface IosReplacementResult {
     data object Unavailable : IosReplacementResult
