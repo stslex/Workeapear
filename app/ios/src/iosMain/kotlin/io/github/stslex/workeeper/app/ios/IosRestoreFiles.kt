@@ -74,6 +74,8 @@ internal class IosRestoreFiles(
 
     fun removeRollbackPartial(ref: UndoRef) = removeLivePartials(undo(ref))
 
+    fun removeRestorePartial(ref: RestoreSourceRef) = removeLivePartials(staged(ref))
+
     private fun removeLivePartials(vararg sources: String) {
         withLiveDirectoryIfPresent { live ->
             sources.forEach { removeRegular(live, "$it.creating") }
@@ -97,11 +99,16 @@ internal class IosRestoreFiles(
         }
     }
 
-    fun validationCopy(owner: RestoreOwnerId, source: String, expected: Int? = null): String {
+    fun validationCopy(
+        owner: RestoreOwnerId,
+        source: String,
+        expected: Int? = null,
+        scratchOwner: RestoreOwnerId = owner,
+    ): String {
         check(source == staged(RestoreSourceRef(owner)) || source == undo(UndoRef(owner)))
         val version = verifyAsset(source)
         check(expected == null || version == expected) { "Snapshot schema differs from restore context" }
-        val name = "validation_$owner.db"
+        val name = "validation_$scratchOwner.db"
         directory(assets) { owned -> publishCopy(io, owned, source, owned, name, replace = false) }
         return "$assets/$name"
     }
@@ -121,14 +128,15 @@ internal class IosRestoreFiles(
         directory(assets) { owned -> removeValidationFiles(owned, "validation_$owner.db") }
     }
 
-    fun captureUndo(source: RestoreSourceRef, ref: UndoRef) {
+    fun captureUndo(source: RestoreSourceRef, ref: UndoRef, previous: UndoRef? = null) {
         directory(assets) { owned ->
             directory(liveDirectory) { live ->
                 val liveSize = fileSize(live, AppDatabase.NAME)
                 val stagedSize = fileSize(owned, staged(source))
-                // Either image may need two simultaneous copies. Keep the terms separate for overflow safety.
+                val previousSize = previous?.let { fileSize(owned, undo(it)) } ?: 0L
+                // The previous undo may need the larger validation copy. Keep the terms separate to avoid overflow.
                 val larger = maxOf(liveSize, stagedSize)
-                requireRestoreCapacity(io.availableBytes(assets), larger, larger)
+                requireRestoreCapacity(io.availableBytes(assets), larger, maxOf(larger, previousSize))
                 publishCopy(io, live, AppDatabase.NAME, owned, undo(ref), replace = false)
             }
         }

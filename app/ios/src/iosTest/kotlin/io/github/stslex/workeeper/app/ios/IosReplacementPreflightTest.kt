@@ -31,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -43,6 +44,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -142,6 +144,104 @@ class IosReplacementPreflightTest {
         assertTrue(!fs.exists(partial))
         assertEquals(prefix, fs.read(sibling) { readByteString() })
         assertEquals("A with late write", label())
+    }
+
+    @Test
+    fun preparedRestoreReclaimsOnlyItsOwnStagedPartialBeforeValidationAndCapacity() = scenario {
+        prepare()
+        val prepared = assertIs<RestoreAttempt.Restore>(replay.current().attempt)
+        assertEquals(owner, prepared.id)
+        assertEquals(RestoreAttempt.Phase.Prepared, prepared.phase)
+        val fs = FileSystem.SYSTEM
+        val live = files.liveDirectory.toPath()
+        val partial = live / "${files.staged(source)}.creating"
+        val unrelated = listOf(
+            live / "${files.staged(RestoreSourceRef(newRestoreOwner()))}.creating",
+            live / "${files.undo(prior)}.creating",
+            live / "${files.staged(source)}.${Uuid.random()}.creating",
+            live / "app.db.${Uuid.random()}.creating",
+        )
+        val image = files.assets.toPath() / files.undo(undo)
+        val stagedImage = files.assets.toPath() / files.staged(source)
+        val prefix = fs.read(image) { readByteString(4096) }
+        val undoDigest = files.undoDigest(undo)
+        val priorDigest = files.undoDigest(prior)
+        val stagedDigest = fs.read(stagedImage) { readByteString().sha256() }
+        unrelated.forEach { path -> fs.write(path) { writeUtf8(path.name) } }
+        val limit = checkNotNull(fs.metadata(image).size) + 16L * 1024 * 1024
+        var checked = false
+        var failSync = true
+        var writes = 0
+        val io = object : IosRestoreSyscalls by DarwinRestoreSyscalls {
+            override fun syncDirectory(dir: Int): Int =
+                if (failSync) -1 else DarwinRestoreSyscalls.syncDirectory(dir)
+
+            override fun availableBytes(path: String): Long {
+                checked = true
+                return limit - (fs.metadataOrNull(partial)?.size ?: 0L)
+            }
+
+            override fun writeBytes(fd: Int, source: CPointer<ByteVar>, size: ULong): Long {
+                writes++
+                if (!checked) check(!fs.exists(partial)) { "Partial still occupies validation space" }
+                return DarwinRestoreSyscalls.writeBytes(fd, source, size)
+            }
+        }
+        val constrained = replayWith(IosRestoreFiles(io) { supportRoot })
+        suspend fun assertUnchangedEvidence() {
+            unrelated.forEach { path -> assertEquals(path.name, fs.read(path) { readUtf8() }) }
+            assertEquals(undoDigest, files.undoDigest(undo))
+            assertEquals(priorDigest, files.undoDigest(prior))
+            assertEquals(stagedDigest, fs.read(stagedImage) { readByteString().sha256() })
+        }
+
+        fs.createDirectory(partial)
+        val unsafe = assertFails { constrained.reconcile() }
+        assertContains(unsafe.message.orEmpty(), "Unsafe database file")
+        assertTrue(fs.metadata(partial).isDirectory)
+        assertTrue(!checked && writes == 0)
+        assertEquals(prepared, replay.current().attempt)
+        assertEquals(prior, replay.current().activeUndo?.ref)
+        assertNull(replay.current().terminalOutbox)
+        assertUnchangedEvidence()
+        assertEquals("A with late write", label())
+
+        fs.delete(partial)
+        fs.write(partial) { write(prefix) }
+        val unsynced = assertFails { constrained.reconcile() }
+        assertContains(unsynced.message.orEmpty(), "Cannot sync live directory")
+        assertTrue(!checked && writes == 0 && !fs.exists(partial))
+        assertEquals(prepared, replay.current().attempt)
+        assertEquals(prior, replay.current().activeUndo?.ref)
+        assertNull(replay.current().terminalOutbox)
+        assertUnchangedEvidence()
+        assertEquals("A with late write", label())
+
+        failSync = false
+        fs.write(partial) { write(prefix) }
+        assertCompensation(constrained.reconcile())
+        assertTrue(checked && writes > 0 && !fs.exists(partial))
+        assertUnchangedEvidence()
+        assertEquals("A with late write", label())
+    }
+
+    @Test
+    fun preparedRestoreCleansOwnedValidationFilesBeforePriorValidation() = scenario {
+        prepare()
+        val prepared = assertIs<RestoreAttempt.Restore>(replay.current().attempt)
+        assertEquals(owner, prepared.id)
+        assertEquals(RestoreAttempt.Phase.Prepared, prepared.phase)
+        verifyValidationFilesCleanedBeforePriorValidation(prepared)
+    }
+
+    @Test
+    fun compensationRollbackCleansOwnedValidationFilesBeforePriorValidation() = scenario {
+        prepare()
+        files.install(files.staged(source))
+        val rollback = claimCompensation()
+        assertTrue(rollback.id != owner && rollback.id != prior.owner)
+        assertEquals(undo, rollback.sourceRef)
+        verifyValidationFilesCleanedBeforePriorValidation(rollback)
     }
 
     @Test
@@ -259,6 +359,41 @@ class IosReplacementPreflightTest {
         assertEquals("B", label())
         assertTrue(!fs.exists(owned), "Replay did not reclaim the owned partial validation copy")
         assertEquals("unrelated", fs.read(unrelated) { readUtf8() })
+    }
+
+    @Test
+    fun committedReplayKeepsLegacyUppercaseKeysReadableAcrossImages() = scenario {
+        val canonicalKey = Uuid.parse("12345678-9abc-4def-8123-456789abcdef")
+        val legacyKey = canonicalKey.toString().uppercase()
+        assertTrue(legacyKey != canonicalKey.toString())
+        assertEquals(canonicalKey, Uuid.parse(legacyKey))
+        val stagedPath = files.assets + "/" + files.staged(source)
+        val undoPath = files.assets + "/" + files.undo(undo)
+        rewriteTrainingKey(files.livePath, legacyKey)
+        rewriteTrainingKey(stagedPath, legacyKey)
+        commit()
+        assertStoredTrainingKey(stagedPath, legacyKey, "B")
+        assertStoredTrainingKey(files.livePath, legacyKey, "B")
+        assertStoredTrainingKey(undoPath, legacyKey, "A with late write")
+
+        val final = replay.reconcile()
+        assertEquals(undo, final.activeUndo?.ref)
+        val success = assertIs<RestoreTerminal.RestoreSucceeded>(final.terminalOutbox)
+        assertEquals(owner, success.owner)
+        assertTrue(success.previousVersionAvailable)
+        assertNull(final.attempt)
+        assertEquals(final, replay.reconcile())
+        assertStoredTrainingKey(stagedPath, legacyKey, "B")
+        assertStoredTrainingKey(files.livePath, legacyKey, "B")
+        assertStoredTrainingKey(undoPath, legacyKey, "A with late write")
+        val db = buildIosDatabaseAt(files.livePath, allowCreate = false)
+        try {
+            val template = db.trainingDao.observeRecentTemplates(5).first().single()
+            assertEquals(canonicalKey, template.uuid)
+            assertEquals("B", template.name)
+        } finally {
+            db.close()
+        }
     }
 
     @Test
@@ -532,6 +667,25 @@ class IosReplacementPreflightTest {
         assertFails { requireRestoreCapacity(Long.MAX_VALUE, Long.MAX_VALUE - 1, 10) }
     }
 
+    private fun rewriteTrainingKey(path: String, raw: String) {
+        BundledSQLiteDriver().open(path).use { db ->
+            db.execSQL("UPDATE training_table SET uuid = '$raw'")
+            db.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
+    }
+
+    private fun assertStoredTrainingKey(path: String, expectedKey: String, expectedName: String) {
+        BundledSQLiteDriver().open(path).use { db ->
+            db.prepare("SELECT typeof(uuid), uuid, name FROM training_table").use { rows ->
+                assertTrue(rows.step())
+                assertEquals("text", rows.getText(0))
+                assertEquals(expectedKey, rows.getText(1))
+                assertEquals(expectedName, rows.getText(2))
+                assertFalse(rows.step())
+            }
+        }
+    }
+
     private fun scenario(body: suspend Fixture.() -> Unit) = runBlocking(Dispatchers.IO) {
         val root = NSTemporaryDirectory().trimEnd('/') + "/phase-nine-" + Uuid.random()
         val fixture = Fixture(root)
@@ -594,6 +748,63 @@ class IosReplacementPreflightTest {
             available = peak
             limited.captureUndo(source, undo)
             assertTrue(files.existingAsset(files.undo(undo)))
+        }
+
+        suspend fun verifyValidationFilesCleanedBeforePriorValidation(expectedAttempt: RestoreAttempt) {
+            assertTrue(owner != prior.owner)
+            assertEquals(expectedAttempt, replay.current().attempt)
+            assertEquals(prior, replay.current().activeUndo?.ref)
+            val fs = FileSystem.SYSTEM
+            val assets = files.assets.toPath()
+            val live = files.liveDirectory.toPath()
+            val owned = setOf(owner, expectedAttempt.id).flatMap { id ->
+                listOf(assets / "validation_$id.db", assets / "validation_$id.db.creating")
+            }
+            val unrelatedOwner = newRestoreOwner()
+            assertTrue(unrelatedOwner != owner && unrelatedOwner != prior.owner && unrelatedOwner != expectedAttempt.id)
+            val unrelated = listOf(
+                assets / "validation_$unrelatedOwner.db",
+                assets / "validation_$unrelatedOwner.db.creating",
+                assets / "${files.staged(RestoreSourceRef(unrelatedOwner))}.creating",
+                live / "${files.undo(prior)}.creating",
+            )
+            val image = assets / files.undo(undo)
+            val stagedImage = assets / files.staged(source)
+            val prefix = fs.read(image) { readByteString(4096) }
+            val undoDigest = files.undoDigest(undo)
+            val priorDigest = files.undoDigest(prior)
+            val stagedDigest = fs.read(stagedImage) { readByteString().sha256() }
+            owned.forEach { path -> fs.write(path) { write(prefix) } }
+            unrelated.forEach { path -> fs.write(path) { writeUtf8(path.name) } }
+            val priorCreating = assets / "validation_${prior.owner}.db.creating"
+            var priorWriteChecked = false
+            val io = object : IosRestoreSyscalls by DarwinRestoreSyscalls {
+                override fun writeBytes(fd: Int, source: CPointer<ByteVar>, size: ULong): Long {
+                    if (!priorWriteChecked) {
+                        priorWriteChecked = true
+                        check(fs.exists(priorCreating)) { "Expected prior pointer validation copy" }
+                        val remaining = owned.filter(fs::exists)
+                        check(remaining.isEmpty()) {
+                            "Validation files remained before prior validation: ${remaining.map { it.name }}"
+                        }
+                        unrelated.forEach { path ->
+                            check(fs.exists(path) && fs.read(path) { readUtf8() } == path.name) {
+                                "Unrelated file altered before prior validation: ${path.name}"
+                            }
+                        }
+                    }
+                    return DarwinRestoreSyscalls.writeBytes(fd, source, size)
+                }
+            }
+            val freshReplay = replayWith(IosRestoreFiles(io) { supportRoot })
+            assertCompensation(freshReplay.reconcile())
+            assertTrue(priorWriteChecked)
+            assertTrue(owned.none(fs::exists))
+            unrelated.forEach { path -> assertEquals(path.name, fs.read(path) { readUtf8() }) }
+            assertEquals(undoDigest, files.undoDigest(undo))
+            assertEquals(priorDigest, files.undoDigest(prior))
+            assertEquals(stagedDigest, fs.read(stagedImage) { readByteString().sha256() })
+            assertEquals("A with late write", label())
         }
 
         suspend fun restoreLiveRoomAccess() {

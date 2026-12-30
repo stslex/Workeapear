@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package io.github.stslex.workeeper.app.ios
 
@@ -18,6 +18,7 @@ import io.github.stslex.workeeper.core.core.images.model.ImageSaveResult
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreAttempt
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreOwnerId
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreProtocolRead
+import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreSourceRef
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreStateRepository
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreTerminal
 import io.github.stslex.workeeper.core.data.backup.api.restore.UndoRef
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okio.FileSystem
+import okio.Path.Companion.toPath
 import platform.Foundation.NSThread
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -688,6 +691,248 @@ class IosRuntimeTest {
             assertEquals(sandbox.row, template.uuid)
             assertEquals("A", template.name)
             assertIs<IosReplacementResult.Serving>(runtime.replace(id, sandbox.snapshot("C"), sandbox.context))
+        } finally {
+            runtime.dispose().join()
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun nonCanonicalTrainingUuidRejectsStagingAndCanonicalReplacementSupportsLookup() = onMain {
+        verifyTrainingKeyAdmission(asBlob = false)
+    }
+
+    @Test
+    fun canonicalBlobTrainingUuidRejectsStaging() = onMain {
+        verifyTrainingKeyAdmission(asBlob = true)
+    }
+
+    private suspend fun verifyTrainingKeyAdmission(asBlob: Boolean) {
+        val sandbox = IosRestoreTestSandbox()
+        val barriers = mutableListOf<IosReplacementBarrier>()
+        val runtime = IosRuntime(
+            StartupImages,
+            { false },
+            sandbox::open,
+            storage = sandbox.storage(),
+            barrier = { point, _ -> barriers += point },
+        )
+        try {
+            sandbox.create()
+            runtime.start().join()
+            runtime.withDatabase { sandbox.seed(it, "A") }
+            val id = assertNotNull(runtime.currentId())
+            val key = Uuid.parse("12345678-9abc-4def-8123-456789abcdef")
+            val rejected = if (asBlob) listOf(key.toString()) else listOf(key.toString().uppercase(), key.toHexString())
+            for (raw in rejected) {
+                assertEquals(key, Uuid.parse(raw))
+                val incoming = snapshotWithTrainingKey(sandbox, raw, asBlob)
+                val result = assertIs<IosReplacementResult.Rejected>(runtime.replace(id, incoming, sandbox.context))
+                assertTrue(barriers.isEmpty())
+                val state = assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state
+                assertNull(state.attempt)
+                assertNull(state.activeUndo)
+                assertNull(state.terminalOutbox)
+                withContext(Dispatchers.IO) {
+                    assertFalse(sandbox.files.existingAsset(sandbox.files.undo(UndoRef(result.owner))))
+                    assertFalse(sandbox.files.existingAsset(sandbox.files.staged(RestoreSourceRef(result.owner))))
+                    assertStoredTrainingKey(sandbox.files.assets + "/" + incoming, raw, asBlob)
+                }
+                runtime.withDatabase(id) { db ->
+                    val template = db.trainingDao.observeRecentTemplates(5).first().single()
+                    assertEquals(sandbox.row, template.uuid)
+                    assertEquals("A", template.name)
+                    val loaded = assertNotNull(db.trainingDao.getById(template.uuid))
+                    assertEquals(template.uuid, loaded.uuid)
+                    assertEquals(template.name, loaded.name)
+                }
+            }
+
+            val canonical = snapshotWithTrainingKey(sandbox, key.toString())
+            assertIs<IosReplacementResult.Serving>(runtime.replace(id, canonical, sandbox.context))
+            val nextId = assertNotNull(runtime.currentId())
+            assertTrue(nextId > id)
+            runtime.withDatabase(nextId) { db ->
+                val template = db.trainingDao.observeRecentTemplates(5).first().single()
+                assertEquals(key, template.uuid)
+                assertEquals("B", template.name)
+                val loaded = assertNotNull(db.trainingDao.getById(template.uuid))
+                assertEquals(template.uuid, loaded.uuid)
+                assertEquals(template.name, loaded.name)
+            }
+        } finally {
+            runtime.dispose().join()
+            sandbox.close()
+        }
+    }
+
+    private suspend fun snapshotWithTrainingKey(
+        sandbox: IosRestoreTestSandbox,
+        raw: String,
+        asBlob: Boolean = false,
+    ): String = withContext(Dispatchers.IO) {
+        val incoming = sandbox.snapshot("B")
+        val path = sandbox.files.assets + "/" + incoming
+        val value = if (asBlob) "CAST('$raw' AS BLOB)" else "'$raw'"
+        BundledSQLiteDriver().open(path).use { db ->
+            db.execSQL("UPDATE training_table SET uuid = $value")
+            db.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
+        assertEquals(sandbox.context.backupSchemaVersion, inspectSnapshot(path))
+        assertStoredTrainingKey(path, raw, asBlob)
+        incoming
+    }
+
+    private fun assertStoredTrainingKey(path: String, raw: String, asBlob: Boolean) {
+        BundledSQLiteDriver().open(path).use { db ->
+            db.prepare("SELECT typeof(uuid), uuid FROM training_table").use { rows ->
+                assertTrue(rows.step())
+                assertEquals(if (asBlob) "blob" else "text", rows.getText(0))
+                assertEquals(raw, rows.getText(1))
+                assertFalse(rows.step())
+            }
+            if (asBlob) {
+                db.prepare("SELECT uuid FROM training_table").use { rows ->
+                    assertTrue(rows.step())
+                    assertTrue(rows.getBlob(0).contentEquals(raw.encodeToByteArray()))
+                    assertFalse(rows.step())
+                }
+                db.prepare("SELECT name FROM training_table WHERE uuid = ?").use { rows ->
+                    rows.bindText(1, raw)
+                    assertFalse(rows.step())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun previousUndoLargerThanLiveAndStagedUsesPeakCapacity() = onMain {
+        verifyPreviousUndoCapacity(livePaddingBytes = 65_536, stagedPaddingBytes = 0)
+    }
+
+    @Test
+    fun previousUndoLargerThanStagedAndLiveUsesPeakCapacity() = onMain {
+        verifyPreviousUndoCapacity(livePaddingBytes = 0, stagedPaddingBytes = 65_536)
+    }
+
+    @Test
+    fun previousUndoSmallerThanLiveUsesPeakCapacity() = onMain {
+        verifyPreviousUndoCapacity(livePaddingBytes = 163_840, stagedPaddingBytes = 65_536)
+    }
+
+    @Test
+    fun previousUndoSmallerThanStagedUsesPeakCapacity() = onMain {
+        verifyPreviousUndoCapacity(livePaddingBytes = 65_536, stagedPaddingBytes = 163_840)
+    }
+
+    private suspend fun verifyPreviousUndoCapacity(livePaddingBytes: Int, stagedPaddingBytes: Int) {
+        val previousPaddingBytes = 131_072
+        var available = Long.MAX_VALUE
+        var capacityChecks = 0
+        var priorValidationPath: String? = null
+        val scratchSizes = mutableListOf<Long>()
+        val io = object : IosRestoreSyscalls by DarwinRestoreSyscalls {
+            override fun availableBytes(path: String): Long {
+                capacityChecks++
+                return available
+            }
+
+            override fun syncDirectory(dir: Int): Int {
+                priorValidationPath?.let { FileSystem.SYSTEM.metadataOrNull(it.toPath())?.size }?.let(scratchSizes::add)
+                return DarwinRestoreSyscalls.syncDirectory(dir)
+            }
+        }
+        val sandbox = IosRestoreTestSandbox(io)
+        val runtime = IosRuntime(StartupImages, { false }, sandbox::open, storage = sandbox.storage())
+        suspend fun sizedSnapshot(label: String, paddingBytes: Int): String = withContext(Dispatchers.IO) {
+            val name = sandbox.snapshot(label)
+            if (paddingBytes > 0) {
+                val path = sandbox.files.assets + "/" + name
+                BundledSQLiteDriver().open(path).use { db ->
+                    db.execSQL("UPDATE training_table SET description = hex(zeroblob($paddingBytes))")
+                    db.execSQL("VACUUM")
+                    db.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+                }
+            }
+            name
+        }
+        fun size(path: String) = checkNotNull(FileSystem.SYSTEM.metadata(path.toPath()).size)
+        try {
+            sandbox.create()
+            runtime.start().join()
+            runtime.withDatabase { sandbox.seed(it, "seed") }
+            val seedId = assertNotNull(runtime.currentId())
+            val previousImage = sizedSnapshot("P", paddingBytes = previousPaddingBytes)
+            assertIs<IosReplacementResult.Serving>(runtime.replace(seedId, previousImage, sandbox.context))
+            val previousId = assertNotNull(runtime.currentId())
+            val liveImage = sizedSnapshot("A", livePaddingBytes)
+            val replaced = assertIs<IosReplacementResult.Serving>(
+                runtime.replace(previousId, liveImage, sandbox.context),
+            )
+            val prior = UndoRef(assertNotNull(replaced.owner))
+            val id = assertNotNull(runtime.currentId())
+            val before = assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state
+            assertEquals(prior, before.activeUndo?.ref)
+            assertNull(before.attempt)
+            assertNull(before.terminalOutbox)
+            val priorDigest = sandbox.files.undoDigest(prior)
+            val dialogs = runtime.servingGraph().appDialogRepository
+            val displayed = assertIs<AppDialog.RestoreSuccess>(dialogs.currentDialog.first())
+            assertEquals(prior.owner, displayed.terminalOwner)
+            val incoming = sizedSnapshot("B", stagedPaddingBytes)
+            val (previousSize, liveSize, stagedSize) = withContext(Dispatchers.IO) {
+                Triple(
+                    size(sandbox.files.assets + "/" + sandbox.files.undo(prior)),
+                    size(sandbox.files.livePath),
+                    size(sandbox.files.assets + "/" + incoming),
+                )
+            }
+            val larger = maxOf(liveSize, stagedSize)
+            val smaller = minOf(liveSize, stagedSize)
+            if (livePaddingBytes > stagedPaddingBytes) {
+                assertTrue(liveSize > stagedSize)
+            } else {
+                assertTrue(stagedSize > liveSize)
+            }
+            val margin = 16L * 1024 * 1024
+            val required = larger + maxOf(larger, previousSize) + margin
+            if (previousPaddingBytes > maxOf(livePaddingBytes, stagedPaddingBytes)) {
+                assertTrue(previousSize > larger)
+                assertTrue(required - 1 >= larger + larger + margin)
+            } else {
+                assertTrue(larger > previousSize && previousSize > smaller)
+                assertTrue(required - 1 >= larger + previousSize + margin)
+            }
+            assertTrue(required < liveSize + stagedSize + previousSize + margin)
+
+            available = required - 1
+            capacityChecks = 0
+            val rejected = assertIs<IosReplacementResult.Rejected>(runtime.replace(id, incoming, sandbox.context))
+            assertContains(rejected.reason.message.orEmpty(), "Insufficient restore capacity")
+            assertTrue(capacityChecks >= 1)
+            assertEquals(id, runtime.currentId())
+            assertEquals(before, assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state)
+            assertEquals(priorDigest, sandbox.files.undoDigest(prior))
+            assertEquals(displayed, dialogs.currentDialog.first())
+            withContext(Dispatchers.IO) {
+                assertFalse(sandbox.files.existingAsset(sandbox.files.undo(UndoRef(rejected.owner))))
+                assertFalse(sandbox.files.existingAsset(sandbox.files.staged(RestoreSourceRef(rejected.owner))))
+            }
+            assertEquals("A", runtime.withDatabase(id) { it.trainingDao.getById(sandbox.row)?.name })
+
+            available = required
+            capacityChecks = 0
+            priorValidationPath = sandbox.files.assets + "/validation_${prior.owner}.db"
+            val accepted = assertIs<IosReplacementResult.Serving>(runtime.replace(id, incoming, sandbox.context))
+            assertTrue(capacityChecks >= 1)
+            assertEquals(listOf(stagedSize, liveSize), scratchSizes)
+            val nextId = assertNotNull(runtime.currentId())
+            assertTrue(nextId > id)
+            assertEquals("B", runtime.withDatabase(nextId) { it.trainingDao.getById(sandbox.row)?.name })
+            val after = assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state
+            assertEquals(UndoRef(assertNotNull(accepted.owner)), after.activeUndo?.ref)
+            assertNull(after.attempt)
+            assertNull(after.terminalOutbox)
         } finally {
             runtime.dispose().join()
             sandbox.close()

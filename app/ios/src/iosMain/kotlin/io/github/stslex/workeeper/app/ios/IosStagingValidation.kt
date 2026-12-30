@@ -26,12 +26,17 @@ internal class IosStagingValidation(
     private class Probe(val owner: RestoreOwnerId, var room: IosRoomOwner? = null)
     private var probe: Probe? = null
 
-    suspend fun verify(source: RestoreSourceRef, schema: Int) = verifyCopy(source.owner) {
-        files.validationCopy(source.owner, files.staged(source), schema)
+    suspend fun verify(
+        source: RestoreSourceRef,
+        schema: Int,
+        requireCanonicalKeys: Boolean = true,
+        scratchOwner: RestoreOwnerId = source.owner,
+    ) = verifyCopy(scratchOwner, requireCanonicalKeys) {
+        files.validationCopy(source.owner, files.staged(source), schema, scratchOwner = scratchOwner)
     }
 
-    suspend fun verifyUndo(undo: UndoRef) = verifyCopy(undo.owner) {
-        files.validationCopy(undo.owner, files.undo(undo))
+    suspend fun verifyUndo(undo: UndoRef, scratchOwner: RestoreOwnerId = undo.owner) = verifyCopy(scratchOwner) {
+        files.validationCopy(undo.owner, files.undo(undo), scratchOwner = scratchOwner)
     }
 
     suspend fun canClaimUndo(undo: UndoRef): Boolean = runCatching {
@@ -46,7 +51,11 @@ internal class IosStagingValidation(
 
     suspend fun verifyLive(owner: RestoreOwnerId) = verifyCopy(owner) { files.liveValidationCopy(owner) }
 
-    private suspend fun verifyCopy(owner: RestoreOwnerId, copy: () -> String) {
+    private suspend fun verifyCopy(
+        owner: RestoreOwnerId,
+        requireCanonicalKeys: Boolean = false,
+        copy: () -> String,
+    ) {
         finish()
         val owned = Probe(owner)
         probe = owned
@@ -68,8 +77,15 @@ internal class IosStagingValidation(
             // Query training rows only after Room can report structural errors for compensation.
             owned.verify(path) { db ->
                 db.useReaderConnection { connection ->
-                    connection.usePrepared("SELECT uuid FROM training_table") { rows ->
-                        while (rows.step()) Uuid.parse(rows.getText(0))
+                    connection.usePrepared("SELECT uuid, typeof(uuid) FROM training_table") { rows ->
+                        while (rows.step()) {
+                            check(!requireCanonicalKeys || rows.getText(1) == "text") {
+                                "Training UUID is not SQLite TEXT"
+                            }
+                            val stored = rows.getText(0)
+                            val parsed = Uuid.parse(stored)
+                            check(!requireCanonicalKeys || parsed.toString() == stored) { "Noncanonical training UUID" }
+                        }
                     }
                 }
             }

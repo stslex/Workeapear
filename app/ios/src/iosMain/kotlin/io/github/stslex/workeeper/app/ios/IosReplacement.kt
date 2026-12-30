@@ -44,13 +44,15 @@ internal class IosReplacement(
             host.block(failure)
             return IosReplacementResult.RecoveryRequired(owner, failure)
         }
+        // Before the claim, recovery with an active undo only knows that undo's validation slot.
+        val scratchOwner = state.activeUndo?.ref?.owner ?: owner
         val staged = runCatching {
             check(state.terminalOutbox == null) { "Previous terminal is awaiting acknowledgement" }
             withContext(Dispatchers.IO) {
                 storage.journal.registerAssets(owner)
                 files.stage(input, source)
             }
-            host.staging.verify(source, context.backupSchemaVersion)
+            host.staging.verify(source, context.backupSchemaVersion, scratchOwner = scratchOwner)
             barrier(IosReplacementBarrier.Staged, owner)
         }
         staged.exceptionOrNull()?.let {
@@ -67,11 +69,11 @@ internal class IosReplacement(
                 checkpointLiveDatabase(db)
                 // Publication can succeed before a directory sync reports failure.
                 requiresRecovery = true
-                runCatching { files.captureUndo(source, undo) }
+                runCatching { files.captureUndo(source, undo, previous = state.activeUndo?.ref) }
                     .onFailure { requiresRecovery = undoMayHaveBeenPublished(undo, it) }
                     .getOrThrow()
             }
-            host.staging.verifyUndo(undo)
+            host.staging.verifyUndo(undo, scratchOwner = scratchOwner)
             check(journal.beginAttempt(attempt)) { "Restore claim is ambiguous" }
             host.retireQuiescedGeneration(original)
             barrier(IosReplacementBarrier.Prepared, owner)
@@ -100,7 +102,6 @@ internal class IosReplacement(
     }
 
     suspend fun activate(owner: RestoreOwnerId?, allowCreate: Boolean = false): IosReplacementResult {
-        host.staging.finish()
         val state = replay.reconcile()
         val terminal = state.terminalOutbox
         val idle = state.activeUndo == null && terminal == null
