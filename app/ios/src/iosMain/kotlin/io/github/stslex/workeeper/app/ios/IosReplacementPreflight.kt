@@ -26,12 +26,13 @@ internal class IosReplacementPreflight(
     private val closeExisting: suspend () -> Unit,
     private val barrier: suspend (IosReplacementBarrier, RestoreOwnerId) -> Unit,
 ) {
-    suspend fun reconcile(): RestoreProtocolState {
+    suspend fun reconcile(reclaimStaging: suspend (RestoreProtocolState) -> Unit = {}): RestoreProtocolState {
         validation.finish()
         val state = current()
         return when (val attempt = state.attempt) {
             null -> {
                 validateDelivery(state)
+                if (state.terminalOutbox == null) reclaimStaging(state)
                 val owner = state.activeUndo?.ref?.owner ?: state.terminalOutbox?.owner
                 if (owner != null) {
                     validatePointer(state)

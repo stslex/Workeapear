@@ -57,15 +57,24 @@ internal class IosRestoreFiles(
     fun staged(ref: RestoreSourceRef) = "staged_restore_${ref.owner}.db"
     fun undo(ref: UndoRef) = "undo_${ref.owner}.db"
 
+    fun removeStaging(owner: RestoreOwnerId) {
+        val stage = staged(RestoreSourceRef(owner))
+        val undo = undo(UndoRef(owner))
+        directory(assets) { owned ->
+            removeStagingFiles(owned, stage, undo)
+            removeValidationFiles(owned, "validation_$owner.db")
+            // An earlier pass may have unlinked the files without syncing the directory.
+            check(io.syncDirectory(owned) == 0) { "Cannot sync restore assets: $errno" }
+        }
+    }
+
     fun removeUnused(owner: RestoreOwnerId, keepUndo: Boolean) {
         val stage = staged(RestoreSourceRef(owner))
         val undo = undo(UndoRef(owner))
         val validation = "validation_$owner.db"
         directory(assets) { owned ->
             removeValidationFiles(owned, validation)
-            listOf(stage, "$stage.creating", "$undo.creating").forEach {
-                removeRegular(owned, it)
-            }
+            removeStagingFiles(owned, stage, undo)
             if (!keepUndo) removeRegular(owned, undo)
             check(fsync(owned) == 0)
         }
@@ -119,7 +128,7 @@ internal class IosRestoreFiles(
         val path = "$assets/$name"
         directory(assets) { owned ->
             val fd = openat(owned, name, O_CREAT or O_EXCL or O_NOFOLLOW or O_WRONLY, PRIVATE_FILE_MODE)
-            installEpochDescriptor(fd, "reserve validation copy", name) { copyLiveSnapshot(livePath, path) }
+            installEpochDescriptor(fd, "reserve validation copy", name) { io.copyLive(livePath, path) }
         }
         return path
     }
@@ -214,8 +223,13 @@ private fun regularSizeOrNull(directory: Int, name: String): Long? = memScoped {
     }
 }
 
+private fun removeStagingFiles(dir: Int, stage: String, undo: String) {
+    listOf(stage, "$stage.creating", "$undo.creating").forEach { removeRegular(dir, it) }
+}
+
 private fun removeRegular(dir: Int, name: String) {
-    if (existsRegular(dir, name)) check(unlinkat(dir, name, 0) == 0)
+    if (!existsRegular(dir, name)) return
+    check(unlinkat(dir, name, 0) == 0) { "Cannot remove $name: $errno" }
 }
 
 private fun requireNoSidecars(dir: Int, name: String) {
@@ -315,6 +329,7 @@ private fun copyBytes(io: IosRestoreSyscalls, input: Int, size: Long, output: In
 internal interface IosRestoreSyscalls {
     fun availableBytes(path: String): Long
     fun writeBytes(fd: Int, source: CPointer<ByteVar>, size: ULong): Long
+    fun copyLive(live: String, scratch: String) = copyLiveSnapshot(live, scratch)
     fun install(dir: Int, temporary: String, name: String): Int
     fun syncDirectory(dir: Int): Int
 }

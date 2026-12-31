@@ -13,6 +13,7 @@ import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialogUserAct
 import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialogUserChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -74,8 +75,7 @@ internal class IosReplacement(
                     .getOrThrow()
             }
             host.staging.verifyUndo(undo, scratchOwner = scratchOwner)
-            check(journal.beginAttempt(attempt)) { "Restore claim is ambiguous" }
-            host.retireQuiescedGeneration(original)
+            claimAndRetire(original, attempt)
             barrier(IosReplacementBarrier.Prepared, owner)
             host.closeDatabase()
             withContext(Dispatchers.IO) { files.install(files.staged(source)) }
@@ -101,8 +101,22 @@ internal class IosReplacement(
         }
     }
 
+    private suspend fun claimAndRetire(original: Int, attempt: RestoreAttempt) {
+        val claimFailure = runCatching {
+            check(journal.beginAttempt(attempt)) { "Restore claim is ambiguous" }
+        }.exceptionOrNull()
+        // A failed reply does not prove Prepared was never written.
+        runCatching { withContext(NonCancellable) { host.retireQuiescedGeneration(original) } }.onFailure { failure ->
+            if (claimFailure == null) throw failure
+            if (failure !== claimFailure) claimFailure.addSuppressed(failure)
+        }
+        if (claimFailure != null) throw claimFailure
+    }
+
     suspend fun activate(owner: RestoreOwnerId?, allowCreate: Boolean = false): IosReplacementResult {
-        val state = replay.reconcile()
+        val state = replay.reconcile { unclaimed ->
+            withContext(Dispatchers.IO) { storage.journal.reclaimAbandonedStaging(unclaimed, files::removeStaging) }
+        }
         val terminal = state.terminalOutbox
         val idle = state.activeUndo == null && terminal == null
         val scratchOwner = if (idle) storage.journal.issuedOwnerForLiveValidation() else null
@@ -196,8 +210,7 @@ internal class IosReplacement(
                     host.resumeAfterRejection(original, failure)
                     return
                 }
-                check(journal.beginAttempt(undo))
-                host.retireQuiescedGeneration(original)
+                claimAndRetire(original, undo)
                 activate(undo.id)
                 return
             }

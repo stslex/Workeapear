@@ -16,6 +16,8 @@ recovery admission and the installed replacement checks. The
 [rollback capacity calculation](changes/archive/2026-12-29-verify-ios-undo-capacity/design.md)
 and [restore preflight design](changes/archive/2026-12-30-complete-ios-restore-preflight/design.md)
 explain how iOS budgets validation copies, replays interrupted restores and checks training keys.
+The [restore boundaries](changes/archive/2026-12-31-secure-ios-restore-boundaries/design.md)
+cover cleanup before validation, embedded NULs in training keys and lost journal replies.
 
 ## Workouts and application screens
 

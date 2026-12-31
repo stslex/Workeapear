@@ -26,6 +26,8 @@ import io.github.stslex.workeeper.core.data.backup.api.scheduling.BackupErrorCod
 import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialog
 import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialogUserAction
 import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialogUserChoice
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CPointer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -38,8 +40,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.FileSystem
+import okio.Path
 import okio.Path.Companion.toPath
 import platform.Foundation.NSThread
+import platform.posix.EIO
+import platform.posix.ENOSPC
+import platform.posix.set_posix_errno
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -506,6 +512,309 @@ class IosRuntimeTest {
     }
 
     @Test
+    fun freshStartCleansAbandonedStageBeforeValidationAndPreservesPrior() = onMain {
+        verifyAbandonedStage(StageFault.None)
+    }
+
+    @Test
+    fun freshStartRetriesAfterUnsafeAbandonedStagePathIsReplaced() = onMain {
+        verifyAbandonedStage(StageFault.UnsafePartial)
+    }
+
+    @Test
+    fun freshStartRetriesAfterOneShotSyncDirectoryFailureDuringStageCleanup() = onMain {
+        verifyAbandonedStage(StageFault.OneShotSync)
+        verifyAbandonedStage(StageFault.PersistentSync)
+    }
+
+    @Test
+    fun freshStartReclaimsOtherIssuedValidationScratchBeforeLiveCopy() = onMain {
+        val fs = FileSystem.SYSTEM
+        val io = object : IosRestoreSyscalls by DarwinRestoreSyscalls {
+            var stale = emptyList<Path>()
+            var blockedBy = emptyList<Path>()
+            val copies = mutableListOf<String>()
+
+            override fun copyLive(live: String, scratch: String) {
+                blockedBy = stale.filter(fs::exists)
+                check(blockedBy.isEmpty()) { "Stale validation scratch blocks the live copy" }
+                DarwinRestoreSyscalls.copyLive(live, scratch)
+                copies += scratch
+            }
+        }
+        val sandbox = IosRestoreTestSandbox(io)
+        val runtime = IosRuntime(StartupImages, { false }, sandbox::open, storage = sandbox.storage())
+        try {
+            sandbox.create()
+            val first = RestoreOwnerId("00000000-0000-4000-8000-000000000001")
+            val other = RestoreOwnerId("00000000-0000-4000-8000-000000000002")
+            val foreign = RestoreOwnerId("00000000-0000-4000-8000-000000000003")
+            sandbox.journal.registerAssets(other)
+            sandbox.journal.registerAssets(first)
+            assertEquals(first, sandbox.journal.issuedOwnerForLiveValidation())
+
+            val assets = sandbox.files.assets.toPath()
+            val snapshot = assets / sandbox.snapshot("A")
+            val unrelated = listOf(assets / "validation_$foreign.db", assets / sandbox.files.undo(UndoRef(foreign)))
+            io.stale = listOf("", ".creating", ".lck", "-wal", "-shm", "-journal").map {
+                assets / "validation_$other.db$it"
+            }
+            withContext(Dispatchers.IO) {
+                fs.copy(snapshot, sandbox.files.livePath.toPath())
+                io.stale.forEach { fs.write(it) { writeUtf8("stale") } }
+                unrelated.forEach { fs.write(it) { writeUtf8("unrelated") } }
+            }
+
+            runtime.start().join()
+            assertTrue(io.blockedBy.isEmpty(), "The live copy was blocked by ${io.blockedBy}")
+            assertEquals(listOf((assets / "validation_$first.db").toString()), io.copies)
+            val id = assertNotNull(runtime.currentId())
+            assertNull(runtime.problem.value)
+            assertEquals("A", runtime.withDatabase(id) { it.trainingDao.getById(sandbox.row)?.name })
+            withContext(Dispatchers.IO) {
+                assertTrue(io.stale.none(fs::exists))
+                unrelated.forEach { assertEquals("unrelated", fs.read(it) { readUtf8() }) }
+            }
+        } finally {
+            runtime.dispose().join()
+            sandbox.close()
+        }
+    }
+
+    private enum class StageFault { None, UnsafePartial, OneShotSync, PersistentSync }
+
+    private suspend fun verifyAbandonedStage(fault: StageFault) {
+        val fs = FileSystem.SYSTEM
+        val io = AbandonedStageIo()
+        val sandbox = IosRestoreTestSandbox(io)
+        fun runtime() = IosRuntime(StartupImages, { false }, sandbox::open, storage = sandbox.storage())
+        val first = runtime()
+        val restarted = runtime()
+        try {
+            sandbox.create()
+            first.start().join()
+            first.withDatabase { sandbox.seed(it, "P") }
+            val result = first.replace(assertNotNull(first.currentId()), sandbox.snapshot("A"), sandbox.context)
+            val prior = UndoRef(assertNotNull(assertIs<IosReplacementResult.Serving>(result).owner))
+            first.dispose().join()
+            assertTrue(first.isDisposed)
+
+            val source = RestoreSourceRef(newRestoreOwner())
+            val incoming = sandbox.snapshot("B")
+            val files = sandbox.files
+            val assets = files.assets.toPath()
+            val staged = assets / files.staged(source)
+            val partial = assets / "${files.staged(source)}.creating"
+            val foreign = assets / files.staged(RestoreSourceRef(newRestoreOwner()))
+            val undoPartial = assets / "${files.undo(UndoRef(source.owner))}.creating"
+            val foreignUndoPartial = assets / "${files.undo(UndoRef(newRestoreOwner()))}.creating"
+            sandbox.journal.registerAssets(source.owner)
+            withContext(Dispatchers.IO) {
+                files.stage(incoming, source)
+                fs.copy(staged, foreign)
+                if (fault == StageFault.UnsafePartial) fs.createDirectory(partial)
+                if (fault == StageFault.None) {
+                    fs.write(undoPartial) { writeUtf8("abandoned undo") }
+                    fs.write(foreignUndoPartial) { writeUtf8("unrelated undo") }
+                }
+            }
+            val digest = files.undoDigest(prior)
+            val before = assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state
+            assertEquals(prior, before.activeUndo?.ref)
+            assertNull(before.attempt)
+            assertNull(before.terminalOutbox)
+
+            suspend fun assertBlocked(problem: IosHostProblem) {
+                assertEquals(0, io.validationWrites, "Undo validation wrote before cleanup synced")
+                assertEquals(0, io.liveCopies, "Live validation copied before cleanup synced")
+                assertNull(restarted.currentId())
+                assertEquals(problem, restarted.problem.value)
+                assertEquals(digest, files.undoDigest(prior))
+                assertEquals(before, assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state)
+            }
+
+            io.blockWhilePresent = listOfNotNull(staged, partial, undoPartial.takeIf { fault == StageFault.None })
+            val syncFault = fault in listOf(StageFault.OneShotSync, StageFault.PersistentSync)
+            if (syncFault) {
+                // An earlier owner can sync the same directory before this owner's staged file is unlinked.
+                io.failSync = { !fs.exists(staged) && (fault == StageFault.PersistentSync || io.failedSyncs == 0) }
+            }
+            restarted.start().join()
+            if (fault == StageFault.None) {
+                withContext(Dispatchers.IO) {
+                    assertEquals("unrelated undo", fs.read(foreignUndoPartial) { readUtf8() })
+                }
+                assertTrue(
+                    io.blockedBy.isEmpty(),
+                    "Prior undo validation hit ENOSPC while ${io.blockedBy} still existed",
+                )
+            } else {
+                assertBlocked(IosHostProblem.TransitionFailed)
+                assertEquals(if (syncFault) 1 else 0, io.failedSyncs)
+                if (syncFault) {
+                    withContext(Dispatchers.IO) { assertTrue(io.blockWhilePresent.none(fs::exists)) }
+                }
+                if (fault == StageFault.UnsafePartial) {
+                    withContext(Dispatchers.IO) {
+                        assertTrue(fs.metadata(partial).isDirectory)
+                        fs.delete(partial)
+                        fs.copy(foreign, partial)
+                    }
+                }
+                if (fault == StageFault.PersistentSync) {
+                    restarted.retry().join()
+                    assertBlocked(IosHostProblem.RetryFailed)
+                    assertEquals(2, io.failedSyncs)
+                    val syncsBeforeRecovery = io.syncsBeforeValidation
+                    io.failSync = null
+                    restarted.retry().join()
+                    assertTrue(
+                        io.syncsBeforeValidation > syncsBeforeRecovery,
+                        "Recovery did not sync before validation",
+                    )
+                } else {
+                    restarted.retry().join()
+                }
+            }
+            assertNotNull(restarted.currentId())
+            assertNull(restarted.problem.value)
+            assertTrue(io.validationWrites > 0)
+            assertEquals(1, io.liveCopies)
+            assertEquals("A", restarted.withDatabase { it.trainingDao.getById(sandbox.row)?.name })
+            assertEquals(before, assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state)
+            assertEquals(digest, files.undoDigest(prior))
+            withContext(Dispatchers.IO) {
+                assertTrue(io.blockWhilePresent.none(fs::exists))
+                assertEquals(fs.read(assets / incoming) { readByteString() }, fs.read(foreign) { readByteString() })
+            }
+        } finally {
+            if (!first.isDisposed) first.dispose().join()
+            restarted.dispose().join()
+            sandbox.close()
+        }
+    }
+
+    private class AbandonedStageIo : IosRestoreSyscalls by DarwinRestoreSyscalls {
+        var blockWhilePresent = emptyList<Path>()
+        var blockedBy = emptyList<Path>()
+        var failSync: (() -> Boolean)? = null
+        var failedSyncs = 0
+        var syncsBeforeValidation = 0
+        var validationWrites = 0
+        var liveCopies = 0
+
+        override fun syncDirectory(dir: Int): Int {
+            if (failSync?.invoke() == true) {
+                failedSyncs++
+                set_posix_errno(EIO)
+                return -1
+            }
+            val result = DarwinRestoreSyscalls.syncDirectory(dir)
+            val beforeValidation = validationWrites == 0 && liveCopies == 0
+            if (result == 0 && blockWhilePresent.isNotEmpty() && beforeValidation) {
+                syncsBeforeValidation++
+            }
+            return result
+        }
+
+        override fun writeBytes(fd: Int, source: CPointer<ByteVar>, size: ULong): Long {
+            if (blockWhilePresent.isNotEmpty()) {
+                validationWrites++
+                blockedBy = blockWhilePresent.filter(FileSystem.SYSTEM::exists)
+                if (blockedBy.isNotEmpty()) {
+                    set_posix_errno(ENOSPC)
+                    return -1
+                }
+            }
+            return DarwinRestoreSyscalls.writeBytes(fd, source, size)
+        }
+
+        override fun copyLive(live: String, scratch: String) {
+            if (blockWhilePresent.isNotEmpty()) liveCopies++
+            DarwinRestoreSyscalls.copyLive(live, scratch)
+        }
+    }
+
+    @Test
+    fun ambiguousConfirmUndoClaimRetiresGenerationBeforeRetry() = onMain {
+        val sandbox = IosRestoreTestSandbox()
+        val storage = sandbox.storage()
+        val protocol = object : RestoreStateRepository by storage.protocol {
+            override suspend fun beginAttempt(attempt: RestoreAttempt): Boolean {
+                check(storage.protocol.beginAttempt(attempt))
+                return attempt !is RestoreAttempt.Rollback
+            }
+        }
+        val epochs = DialogReadEpoch(storage.epochs)
+        val runtime = IosRuntime(
+            StartupImages,
+            { false },
+            sandbox::open,
+            storage = IosRestoreStorage(epochs, storage.journal, protocol, storage.files),
+        )
+        try {
+            sandbox.create()
+            runtime.start().join()
+            runtime.withDatabase { sandbox.seed(it, "A") }
+            val restoreResult = runtime.replace(
+                assertNotNull(runtime.currentId()),
+                sandbox.snapshot("B"),
+                sandbox.context,
+            )
+            val restoreOwner = assertNotNull(assertIs<IosReplacementResult.Serving>(restoreResult).owner)
+            val serving = runtime.servingGraph()
+            val success = assertIs<AppDialog.RestoreSuccess>(serving.appDialogRepository.currentDialog.first())
+            assertEquals(restoreOwner, success.terminalOwner)
+            chooseThroughStore(runtime, serving, epochs, success, AppDialogUserAction.RequestUndo)
+            val confirmation = assertIs<AppDialog.UndoRestoreConfirmation>(
+                serving.appDialogRepository.currentDialog.first(),
+            )
+            assertEquals(UndoRef(restoreOwner), confirmation.undoRef)
+            val captured = runtime.captureGeneration("unsaved-undo")
+            assertSame(serving, captured.graph)
+            chooseThroughStore(runtime, serving, epochs, confirmation, AppDialogUserAction.ConfirmUndo)
+            val claimed = assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state
+            val rollback = assertIs<RestoreAttempt.Rollback>(claimed.attempt)
+            assertEquals(confirmation.undoRef, rollback.sourceRef)
+            assertEquals(RestoreAttempt.RollbackOrigin.UserUndo, rollback.origin)
+            assertEquals(RestoreAttempt.Phase.Prepared, rollback.phase)
+            assertEquals(confirmation.undoRef, claimed.activeUndo?.ref)
+            assertNull(claimed.terminalOutbox)
+            assertNull(runtime.currentId())
+            assertEquals(IosHostProblem.TransitionFailed, runtime.problem.value)
+            assertNull(runtime.admitUiGeneration(captured.id))
+            assertFails { runtime.resolve() }
+            var entered = false
+            assertFails { runtime.withDatabase { entered = true } }
+            assertFalse(entered)
+            captured.assertRetired("before retry after durable ConfirmUndo claim lost reply")
+            runtime.retry().join()
+            val next = runtime.awaitGeneration()
+            assertTrue(captured.id < next.id)
+            assertNotSame(captured.viewModelOwner, next.viewModelStoreOwner)
+            assertNull(runtime.problem.value)
+            val recoveredGraph = runtime.servingGraph()
+            assertNotSame(captured.graph, recoveredGraph)
+            assertNotSame(captured.lifetime, recoveredGraph.appScopeLifetime)
+            assertTrue(recoveredGraph.appScopeLifetime.isActive)
+            assertEquals("A", runtime.withDatabase(next.id) { it.trainingDao.getById(sandbox.row)?.name })
+            assertFails { runtime.withDatabase(captured.id) { entered = true } }
+            assertFalse(entered)
+            val terminal = assertIs<AppDialog.UndoRestoreSuccess>(
+                recoveredGraph.appDialogRepository.currentDialog.first(),
+            )
+            assertEquals(rollback.id, terminal.terminalOwner)
+            val final = assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state
+            assertNull(final.attempt)
+            assertNull(final.activeUndo)
+            assertNull(final.terminalOutbox)
+        } finally {
+            runtime.dispose().join()
+            sandbox.close()
+        }
+    }
+
+    @Test
     fun ambiguousPreparedClaimBlocksUntilRetryRestoresExactImage() = onMain {
         val sandbox = IosRestoreTestSandbox()
         val protocol = object : RestoreStateRepository by sandbox.journal {
@@ -520,8 +829,11 @@ class IosRuntimeTest {
             runtime.start().join()
             val old = runtime.awaitGeneration().id
             runtime.withDatabase(old) { sandbox.seed(it, "A") }
+            val captured = runtime.captureGeneration("unsaved-restore")
             val outcome = runtime.replace(old, sandbox.snapshot("B"), sandbox.context)
             assertIs<IosReplacementResult.RecoveryRequired>(outcome)
+            assertEquals("Acknowledgement lost after durable Prepared", outcome.reason.message)
+            captured.assertRetired("before retry after durable restore claim lost reply")
             val claimed = assertIs<RestoreProtocolRead.Current>(sandbox.journal.readProtocol()).state
             assertEquals(outcome.owner, claimed.attempt?.id)
             assertEquals(RestoreAttempt.Phase.Prepared, claimed.attempt?.phase)
@@ -707,7 +1019,12 @@ class IosRuntimeTest {
         verifyTrainingKeyAdmission(asBlob = true)
     }
 
-    private suspend fun verifyTrainingKeyAdmission(asBlob: Boolean) {
+    @Test
+    fun trainingUuidWithEmbeddedNulRejectsStagingAndCanonicalReplacementSupportsLookup() = onMain {
+        verifyTrainingKeyAdmission(asBlob = false, embeddedNul = true)
+    }
+
+    private suspend fun verifyTrainingKeyAdmission(asBlob: Boolean, embeddedNul: Boolean = false) {
         val sandbox = IosRestoreTestSandbox()
         val barriers = mutableListOf<IosReplacementBarrier>()
         val runtime = IosRuntime(
@@ -723,9 +1040,13 @@ class IosRuntimeTest {
             runtime.withDatabase { sandbox.seed(it, "A") }
             val id = assertNotNull(runtime.currentId())
             val key = Uuid.parse("12345678-9abc-4def-8123-456789abcdef")
-            val rejected = if (asBlob) listOf(key.toString()) else listOf(key.toString().uppercase(), key.toHexString())
+            val rejected = when {
+                embeddedNul -> listOf("$key\u0000tail")
+                asBlob -> listOf(key.toString())
+                else -> listOf(key.toString().uppercase(), key.toHexString())
+            }
             for (raw in rejected) {
-                assertEquals(key, Uuid.parse(raw))
+                assertEquals(key, Uuid.parse(raw.substringBefore('\u0000')))
                 val incoming = snapshotWithTrainingKey(sandbox, raw, asBlob)
                 val result = assertIs<IosReplacementResult.Rejected>(runtime.replace(id, incoming, sandbox.context))
                 assertTrue(barriers.isEmpty())
@@ -773,7 +1094,8 @@ class IosRuntimeTest {
     ): String = withContext(Dispatchers.IO) {
         val incoming = sandbox.snapshot("B")
         val path = sandbox.files.assets + "/" + incoming
-        val value = if (asBlob) "CAST('$raw' AS BLOB)" else "'$raw'"
+        val text = "'" + raw.replace("\u0000", "' || char(0) || '") + "'"
+        val value = if (asBlob) "CAST($text AS BLOB)" else text
         BundledSQLiteDriver().open(path).use { db ->
             db.execSQL("UPDATE training_table SET uuid = $value")
             db.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -788,17 +1110,17 @@ class IosRuntimeTest {
             db.prepare("SELECT typeof(uuid), uuid FROM training_table").use { rows ->
                 assertTrue(rows.step())
                 assertEquals(if (asBlob) "blob" else "text", rows.getText(0))
-                assertEquals(raw, rows.getText(1))
+                if ('\u0000' !in raw) assertEquals(raw, rows.getText(1))
                 assertFalse(rows.step())
             }
-            if (asBlob) {
-                db.prepare("SELECT uuid FROM training_table").use { rows ->
+            if (asBlob || '\u0000' in raw) {
+                db.prepare("SELECT CAST(uuid AS BLOB) FROM training_table").use { rows ->
                     assertTrue(rows.step())
                     assertTrue(rows.getBlob(0).contentEquals(raw.encodeToByteArray()))
                     assertFalse(rows.step())
                 }
                 db.prepare("SELECT name FROM training_table WHERE uuid = ?").use { rows ->
-                    rows.bindText(1, raw)
+                    rows.bindText(1, raw.substringBefore('\u0000'))
                     assertFalse(rows.step())
                 }
             }

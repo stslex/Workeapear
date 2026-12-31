@@ -1317,7 +1317,13 @@
       "confirmUndoRestoresExactPreImageAtCapacity",
       "confirmUndoKeepsServingAfterValidationCopyEnospc",
       "confirmUndoRechecksCapacityAfterValidationCopy",
-      "confirmUndoKeepsServingWhenUndoSchemaValidationFails"
+      "confirmUndoKeepsServingWhenUndoSchemaValidationFails",
+      "freshStartCleansAbandonedStageBeforeValidationAndPreservesPrior",
+      "freshStartRetriesAfterUnsafeAbandonedStagePathIsReplaced",
+      "freshStartRetriesAfterOneShotSyncDirectoryFailureDuringStageCleanup",
+      "freshStartReclaimsOtherIssuedValidationScratchBeforeLiveCopy",
+      "trainingUuidWithEmbeddedNulRejectsStagingAndCanonicalReplacementSupportsLookup",
+      "ambiguousConfirmUndoClaimRetiresGenerationBeforeRetry"
     ],
     "io.github.stslex.workeeper.app.ios.IosJournalOwnershipTest": [
       "invalidPopulatedEpochsSealReadsAndMutations",

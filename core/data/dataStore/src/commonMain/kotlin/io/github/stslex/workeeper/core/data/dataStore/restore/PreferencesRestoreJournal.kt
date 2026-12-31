@@ -53,16 +53,22 @@ class PreferencesRestoreJournal(
         }
     }
 
-    suspend fun issuedOwnerForLiveValidation(): RestoreOwnerId? {
+    suspend fun issuedOwnerForLiveValidation(): RestoreOwnerId? =
+        issuedOwners { it.activeUndo == null }.minByOrNull(RestoreOwnerId::value)
+
+    /** Reclaim staging under the host transition lock without consuming live-validation proof. */
+    suspend fun reclaimAbandonedStaging(expected: RestoreProtocolState, remove: (RestoreOwnerId) -> Unit) {
+        issuedOwners { it == expected }.forEach(remove)
+    }
+
+    private suspend fun issuedOwners(matches: (RestoreProtocolState) -> Boolean): Sequence<RestoreOwnerId> {
         val epoch = epochs.installEpoch()
         val prefs = dataStore.data.first()
         check(epochError(prefs, epoch) == null && prefs[KEY_INSTALL_EPOCH] == epoch.toString())
         check(!hasForeignRecord(prefs, epoch))
         val state = checkNotNull(decodeCurrentOrNull(prefs, epoch))
-        check(state.attempt == null && state.activeUndo == null && state.terminalOutbox == null)
-        return prefs[KEY_LOCAL_ASSET_OWNERS].orEmpty().asSequence()
-            .mapNotNull(::parseIssuedOwner)
-            .minByOrNull(RestoreOwnerId::value)
+        check(state.attempt == null && state.terminalOutbox == null && matches(state))
+        return prefs[KEY_LOCAL_ASSET_OWNERS].orEmpty().asSequence().mapNotNull(::parseIssuedOwner)
     }
 
     suspend fun sweepUnusedAssets(remove: (RestoreOwnerId, keepUndo: Boolean) -> Unit) {

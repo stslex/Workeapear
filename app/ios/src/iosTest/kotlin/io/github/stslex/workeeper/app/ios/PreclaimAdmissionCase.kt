@@ -3,19 +3,25 @@ package io.github.stslex.workeeper.app.ios
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_NOFOLLOW
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import io.github.stslex.workeeper.app.common.di.AppUiPhase
+import io.github.stslex.workeeper.core.core.coroutine.scope.AppScopeLifetime
 import io.github.stslex.workeeper.core.core.images.ImageStorage
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreProtocolRead
 import io.github.stslex.workeeper.core.data.backup.api.restore.RestoreTerminal
 import io.github.stslex.workeeper.core.data.backup.api.restore.UndoRef
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -29,7 +35,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
-private class Draft : ViewModel() {
+internal class Draft : ViewModel() {
     var note = ""
     var cleared = false
 
@@ -38,10 +44,52 @@ private class Draft : ViewModel() {
     }
 }
 
-private fun IosRuntime.draft() = ViewModelProvider.create(
+internal class GenerationCapture(
+    val id: Int,
+    val graph: IosAppGraph,
+    val viewModelOwner: ViewModelStoreOwner,
+    val draft: Draft,
+    val lifetime: AppScopeLifetime,
+    val child: Job,
+) {
+    fun assertActive(note: String = "unsaved") {
+        assertFalse(draft.cleared)
+        assertEquals(note, draft.note)
+        assertTrue(lifetime.isActive)
+        assertTrue(child.isActive)
+    }
+
+    fun assertRetired(context: String) {
+        assertTrue(draft.cleared, "Old ViewModel was not cleared $context")
+        assertFalse(lifetime.isActive, "Old appScopeLifetime remained active $context")
+        assertFalse(child.isActive, "Old appScopeLifetime child remained active $context")
+        assertTrue(child.isCancelled, "Old appScopeLifetime child was not cancelled $context")
+        assertTrue(child.isCompleted, "Old appScopeLifetime child did not finish $context")
+    }
+}
+
+internal fun IosRuntime.draft() = ViewModelProvider.create(
     assertIs<AppUiPhase.Generation>(appUiPhases.value).viewModelStoreOwner,
     viewModelFactory { initializer { Draft() } },
 )[Draft::class]
+
+internal fun IosRuntime.captureGeneration(note: String = "unsaved"): GenerationCapture {
+    val phase = assertIs<AppUiPhase.Generation>(appUiPhases.value)
+    val draft = draft().apply { this.note = note }
+    val token = assertNotNull(admitUiGeneration(phase.id))
+    val graph = try {
+        resolve() as IosAppGraph
+    } finally {
+        releaseUiGeneration(token)
+    }
+    val lifetime = graph.appScopeLifetime
+    val child = lifetime.childScope(Dispatchers.Main.immediate).launch(start = CoroutineStart.UNDISPATCHED) {
+        awaitCancellation()
+    }
+    return GenerationCapture(phase.id, graph, phase.viewModelStoreOwner, draft, lifetime, child).also {
+        it.assertActive(note)
+    }
+}
 
 internal suspend fun verifyDamagedOriginalAdmission(images: ImageStorage) {
     val sandbox = IosRestoreTestSandbox()
@@ -160,7 +208,7 @@ internal suspend fun verifyHealthyOriginalAdmission(images: ImageStorage) {
         runtime().whileStarted {
             val original = assertNotNull(currentId())
             withDatabase { sandbox.seed(it, "A with late write") }
-            val draft = draft().apply { note = "unsaved" }
+            val captured = captureGeneration("unsaved")
             val room = withDatabase { it }
             val result = replace(original, sandbox.snapshot("B"), sandbox.context)
             val rejected = assertIs<IosReplacementResult.Rejected>(result)
@@ -170,9 +218,8 @@ internal suspend fun verifyHealthyOriginalAdmission(images: ImageStorage) {
             inspectPreclaimAdmission(sandbox, original).assertHealthy()
             assertEquals(original, currentId())
             assertSame(room, withDatabase(original) { it })
-            assertSame(draft, draft())
-            assertFalse(draft.cleared)
-            assertEquals("unsaved", draft.note)
+            assertSame(captured.draft, draft())
+            captured.assertActive("unsaved")
             openRecovery(assertNotNull(currentId()))
             retry().join()
             inspectPreclaimAdmission(sandbox, original).assertHealthy()

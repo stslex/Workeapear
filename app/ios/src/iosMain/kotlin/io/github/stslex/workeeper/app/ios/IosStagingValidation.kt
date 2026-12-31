@@ -77,14 +77,18 @@ internal class IosStagingValidation(
             // Query training rows only after Room can report structural errors for compensation.
             owned.verify(path) { db ->
                 db.useReaderConnection { connection ->
-                    connection.usePrepared("SELECT uuid, typeof(uuid) FROM training_table") { rows ->
+                    // Native getText can stop at NUL even when SQLite stores a longer key.
+                    val keys = "SELECT uuid, typeof(uuid), instr(uuid, char(0)) FROM training_table"
+                    connection.usePrepared(keys) { rows ->
                         while (rows.step()) {
                             check(!requireCanonicalKeys || rows.getText(1) == "text") {
                                 "Training UUID is not SQLite TEXT"
                             }
                             val stored = rows.getText(0)
                             val parsed = Uuid.parse(stored)
-                            check(!requireCanonicalKeys || parsed.toString() == stored) { "Noncanonical training UUID" }
+                            check(!requireCanonicalKeys || (parsed.toString() == stored && rows.getLong(2) == 0L)) {
+                                "Noncanonical training UUID"
+                            }
                         }
                     }
                 }
