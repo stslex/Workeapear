@@ -175,11 +175,14 @@ class ReplacementStartupTest < IosEvidenceTest
       (products / "Workeeper.xctestrun").write("plan")
       0
     end
-    fake_trial = lambda do |udid, _app, _plan, _dir, _nonce, _tree, point, _views|
+    previous_finishes = []
+    fake_trial = lambda do |udid, _app, _plan, _dir, _nonce, _tree, point, _views, previous_finish:|
+      previous_finishes << previous_finish
       events << [:trial, point, udid]
-      next { "barrier" => {}, "timeout" => {}, "successor" => {}, "live_rows" => [] } if point == "Warm"
+      record = { "point" => point, "xctest_finish" => 100.0 + previous_finishes.size }
+      record.merge!("barrier" => {}, "timeout" => {}, "successor" => {}, "live_rows" => []) if point == "Warm"
 
-      { "point" => point }
+      record
     end
     validate = ->(_log) { "100 actionable tasks: 100 executed" }
     stop = -> { events << [:stop_build_daemons] }
@@ -192,6 +195,7 @@ class ReplacementStartupTest < IosEvidenceTest
         end
       end
     end
+    assert_equal [nil, 101.0, 102.0, 103.0, 104.0], previous_finishes
     expected = [
       [:enter, "replacement-build", false], [:run, "xcodebuild", "build-for-testing"],
       [:exit, "replacement-build"], [:stop_build_daemons]

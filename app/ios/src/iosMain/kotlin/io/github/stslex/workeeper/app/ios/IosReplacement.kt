@@ -13,6 +13,7 @@ import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialogUserAct
 import io.github.stslex.workeeper.feature.app_dialogs.api.model.AppDialogUserChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -44,13 +45,15 @@ internal class IosReplacement(
             host.block(failure)
             return IosReplacementResult.RecoveryRequired(owner, failure)
         }
+        // Before the claim, recovery with an active undo only knows that undo's validation slot.
+        val scratchOwner = state.activeUndo?.ref?.owner ?: owner
         val staged = runCatching {
             check(state.terminalOutbox == null) { "Previous terminal is awaiting acknowledgement" }
             withContext(Dispatchers.IO) {
                 storage.journal.registerAssets(owner)
                 files.stage(input, source)
             }
-            host.staging.verify(source, context.backupSchemaVersion)
+            host.staging.verify(source, context.backupSchemaVersion, scratchOwner = scratchOwner)
             barrier(IosReplacementBarrier.Staged, owner)
         }
         staged.exceptionOrNull()?.let {
@@ -67,12 +70,12 @@ internal class IosReplacement(
                 checkpointLiveDatabase(db)
                 // Publication can succeed before a directory sync reports failure.
                 requiresRecovery = true
-                runCatching { files.captureUndo(source, undo) }
+                runCatching { files.captureUndo(source, undo, previous = state.activeUndo?.ref) }
                     .onFailure { requiresRecovery = undoMayHaveBeenPublished(undo, it) }
                     .getOrThrow()
             }
-            host.staging.verifyUndo(undo)
-            check(journal.beginAttempt(attempt)) { "Restore claim is ambiguous" }
+            host.staging.verifyUndo(undo, scratchOwner = scratchOwner)
+            claimAndRetire(original, attempt)
             barrier(IosReplacementBarrier.Prepared, owner)
             host.closeDatabase()
             withContext(Dispatchers.IO) { files.install(files.staged(source)) }
@@ -98,9 +101,22 @@ internal class IosReplacement(
         }
     }
 
+    private suspend fun claimAndRetire(original: Int, attempt: RestoreAttempt) {
+        val claimFailure = runCatching {
+            check(journal.beginAttempt(attempt)) { "Restore claim is ambiguous" }
+        }.exceptionOrNull()
+        // A failed reply does not prove Prepared was never written.
+        runCatching { withContext(NonCancellable) { host.retireQuiescedGeneration(original) } }.onFailure { failure ->
+            if (claimFailure == null) throw failure
+            if (failure !== claimFailure) claimFailure.addSuppressed(failure)
+        }
+        if (claimFailure != null) throw claimFailure
+    }
+
     suspend fun activate(owner: RestoreOwnerId?, allowCreate: Boolean = false): IosReplacementResult {
-        host.staging.finish()
-        val state = replay.reconcile()
+        val state = replay.reconcile { unclaimed ->
+            withContext(Dispatchers.IO) { storage.journal.reclaimAbandonedStaging(unclaimed, files::removeStaging) }
+        }
         val terminal = state.terminalOutbox
         val idle = state.activeUndo == null && terminal == null
         val scratchOwner = if (idle) storage.journal.issuedOwnerForLiveValidation() else null
@@ -155,6 +171,14 @@ internal class IosReplacement(
         val state = replay.current()
         check(state.attempt == null)
         state.terminalOutbox?.let { terminal ->
+            val olderFailure = dialog is AppDialog.RestoreFailure &&
+                dialog.terminalOwner != null && dialog.terminalOwner != terminal.owner
+            if (olderFailure && terminal is RestoreTerminal.RestoreSucceeded &&
+                choice.action == AppDialogUserAction.Acknowledge
+            ) {
+                graph.dialogObserver.acknowledgeReaction(dialog)
+                return
+            }
             if (terminal.toDialog() != dialog || acknowledgeDelivered(terminal) != null) return
         }
         when (choice.action) {
@@ -186,7 +210,7 @@ internal class IosReplacement(
                     host.resumeAfterRejection(original, failure)
                     return
                 }
-                check(journal.beginAttempt(undo))
+                claimAndRetire(original, undo)
                 activate(undo.id)
                 return
             }
@@ -201,6 +225,14 @@ internal fun RestoreTerminal.toDialog(): AppDialog = when (this) {
     is RestoreTerminal.RestoreFailed -> AppDialog.RestoreFailure(reason, owner)
     is RestoreTerminal.UndoSucceeded -> AppDialog.UndoRestoreSuccess(owner)
 }
+
+internal class IosDatabaseDrainTimeout : IllegalStateException("Database admission drain timed out")
+
+internal fun IosReplacementResult.Rejected.isDatabaseDrainTimeout(
+    original: Int,
+    current: Int?,
+    stagedOwner: RestoreOwnerId?,
+): Boolean = reason is IosDatabaseDrainTimeout && current == original && owner == stagedOwner
 
 internal sealed interface IosReplacementResult {
     data object Unavailable : IosReplacementResult

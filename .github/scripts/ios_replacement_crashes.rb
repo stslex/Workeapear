@@ -218,15 +218,30 @@ module IosReplacementCrashes
       end
     end
     code = process.wait(180)
+    exited = wall_time
     check(code == 0, "installed XCTest exited #{code}")
     observe.call("completion")
     after = journal_transactions(udid)
     (folder / "install-after.log").write(after.join("\n") + "\n")
     check(tx == after, "target installation transaction during measured case")
-    [data, before, live, admissions]
+    [data, before, live, admissions, exited]
   end
 
-  def trial(udid, binary, plan, directory, nonce, source, point, views)
+  def wall_time
+    Process.clock_gettime(Process::CLOCK_REALTIME)
+  end
+
+  def validate_interval(summary, launched, exited, previous_finish)
+    start_time, finish_time = summary.values_at("startTime", "finishTime")
+    check([start_time, finish_time].all? { |time| (time.is_a?(Integer) || time.is_a?(Float)) && time.finite? },
+          "missing or invalid XCTest interval")
+    check(launched <= start_time && start_time < finish_time && finish_time <= exited,
+          "XCTest interval outside this xcodebuild invocation or out of order")
+    check(previous_finish.nil? || previous_finish <= start_time, "XCTest interval overlaps a previous trial")
+    finish_time
+  end
+
+  def trial(udid, binary, plan, directory, nonce, source, point, views, previous_finish: nil)
     token = uuid
     dataset = %w[Prepared Renamed].include?(point) ? "A" : "B"
     identity = point == "Warm" ? WARM_TEST : TEST
@@ -244,7 +259,9 @@ module IosReplacementCrashes
     FileUtils.cp(specific, directory / "case.xctestrun")
     wait_for_destination(udid, specific, directory, monotonic + STARTUP_SECONDS)
     started = monotonic
-    data, before, live, admissions = (directory / "test.log").open("wx") do |log|
+    launched = nil
+    data, before, live, admissions, exited = (directory / "test.log").open("wx") do |log|
+      launched = wall_time
       process = start_xcodebuild(args, log)
       begin
         coordinate(process, directory, udid, nonce, token, source, point, executable, started)
@@ -265,6 +282,7 @@ module IosReplacementCrashes
     summary, hierarchy = views.call(result, directory)
     observed = IosAppResults.validate(summary, hierarchy, udid, [identity])
     check(observed.keys == [identity], "unrelated installed recovery test")
+    finish = validate_interval(summary, launched, exited, previous_finish)
     receipts = directory / "observations"
     FileUtils.cp_r(data / "Library/Caches/PhaseNine", receipts, dereference_root: false)
     events = receipts.glob("*.json").reject { |p| p.basename.to_s == "installation.json" }.map { |p| read_event(p) }
@@ -279,7 +297,8 @@ module IosReplacementCrashes
       launch = launches.values.first
       timeout = read_event(receipts / "LeaseTimedOut.json")
       successor = read_event(receipts / "SuccessorAdmitted.json")
-      record = { "barrier" => serving, "timeout" => timeout, "successor" => successor, "live_rows" => live }
+      record = { "barrier" => serving, "timeout" => timeout, "successor" => successor, "live_rows" => live,
+                 "xctest_finish" => finish }
       validate_barrier_sample(point, record, sample, nonce)
       process = serving.values_at("pid", "launch")
       check(launch.values_at("pid", "launch") == process, "warm proof crossed a process boundary")
@@ -304,7 +323,7 @@ module IosReplacementCrashes
       "intermediate_launch" => intermediate, "signal" => 9, "exit_observed" => true, "live_rows_before_kill" => live,
       "observed_pre_kill" => point == "Prepared" ? "A" : "B", "observed_recovery" => dataset,
       "active_undo" => first["prior_undo"], "terminal" => first["phase"], "terminal_owner" => first["owner"],
-      "late_write_present" => dataset == "A", "post_write_survived" => true
+      "late_write_present" => dataset == "A", "post_write_survived" => true, "xctest_finish" => finish
     }
     validate_barrier_sample(point, record, sample, nonce)
     validate_recovery_observations(record, events)

@@ -155,6 +155,7 @@ private suspend fun verifyRejectedUndo(
     val digest = sandbox.files.undoDigest(confirmation.undoRef)
     val liveRows = runtime.withDatabase(id) { it.trainingDao.getAll() }
     assertEquals("B", liveRows.single().name)
+    val captured = runtime.captureGeneration("unsaved")
     choose()
     assertEquals(id, runtime.currentId(), "Undo preflight sealed the healthy serving generation")
     assertNull(runtime.problem.value)
@@ -164,6 +165,8 @@ private suspend fun verifyRejectedUndo(
     } finally {
         runtime.releaseUiGeneration(grant)
     }
+    assertSame(captured.draft, runtime.draft())
+    captured.assertActive("unsaved")
     assertEquals(liveRows, runtime.withDatabase(id) { it.trainingDao.getAll() })
     assertEquals(listOf("B", "A"), sandbox.imageRows(confirmation.undoRef))
     assertEquals(digest, sandbox.files.undoDigest(confirmation.undoRef))

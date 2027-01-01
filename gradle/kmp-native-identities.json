@@ -1288,6 +1288,15 @@
   },
   "app:ios": {
     "io.github.stslex.workeeper.app.ios.IosRuntimeTest": [
+      "nonCanonicalTrainingUuidRejectsStagingAndCanonicalReplacementSupportsLookup",
+      "canonicalBlobTrainingUuidRejectsStaging",
+      "previousUndoLargerThanLiveAndStagedUsesPeakCapacity",
+      "previousUndoLargerThanStagedAndLiveUsesPeakCapacity",
+      "previousUndoSmallerThanLiveUsesPeakCapacity",
+      "previousUndoSmallerThanStagedUsesPeakCapacity",
+      "onlyAStagedReplacementBlockedByDatabaseUsersProvesLeaseTimeout",
+      "invalidTrainingUuidRejectsStagingBeforeThePickerCanReadIt",
+      "olderFailureDismissalPreservesTheNewerSuccessOutbox",
       "directExerciseReadHoldsFirstLeaseThroughChildCleanup",
       "refreshDrainsExactUiAndDatabaseUsersBeforePublishing",
       "navigationOpensDatabaseIndependentRecovery",
@@ -1308,7 +1317,13 @@
       "confirmUndoRestoresExactPreImageAtCapacity",
       "confirmUndoKeepsServingAfterValidationCopyEnospc",
       "confirmUndoRechecksCapacityAfterValidationCopy",
-      "confirmUndoKeepsServingWhenUndoSchemaValidationFails"
+      "confirmUndoKeepsServingWhenUndoSchemaValidationFails",
+      "freshStartCleansAbandonedStageBeforeValidationAndPreservesPrior",
+      "freshStartRetriesAfterUnsafeAbandonedStagePathIsReplaced",
+      "freshStartRetriesAfterOneShotSyncDirectoryFailureDuringStageCleanup",
+      "freshStartReclaimsOtherIssuedValidationScratchBeforeLiveCopy",
+      "trainingUuidWithEmbeddedNulRejectsStagingAndCanonicalReplacementSupportsLookup",
+      "ambiguousConfirmUndoClaimRetiresGenerationBeforeRetry"
     ],
     "io.github.stslex.workeeper.app.ios.IosJournalOwnershipTest": [
       "invalidPopulatedEpochsSealReadsAndMutations",
@@ -1361,6 +1376,14 @@
       "productionGraphsDispatchSystemBackOnlyWhileIntercepting"
     ],
     "io.github.stslex.workeeper.app.ios.IosReplacementPreflightTest": [
+      "preparedRestoreReclaimsOnlyItsOwnStagedPartialBeforeValidationAndCapacity",
+      "preparedRestoreCleansOwnedValidationFilesBeforePriorValidation",
+      "compensationRollbackCleansOwnedValidationFilesBeforePriorValidation",
+      "committedReplayKeepsLegacyUppercaseKeysReadableAcrossImages",
+      "largerStagedCopyNeedsPostRenameValidationSpace",
+      "largerOriginalNeedsUndoValidationSpace",
+      "largerUndoNeedsPostRenameValidationSpace",
+      "rollbackReclaimsOnlyItsOwnPartialBeforeValidationAndCapacity",
       "capacityHandlesEqualityOneByteShortAndOverflow",
       "cleanupRemovesOnlyIssuedCopySlotsAndKeepsActiveUndo",
       "committedCompensationFinalizesWithoutConsumedSource",

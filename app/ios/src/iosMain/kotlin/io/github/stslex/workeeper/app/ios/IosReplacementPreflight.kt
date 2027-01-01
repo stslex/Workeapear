@@ -26,11 +26,13 @@ internal class IosReplacementPreflight(
     private val closeExisting: suspend () -> Unit,
     private val barrier: suspend (IosReplacementBarrier, RestoreOwnerId) -> Unit,
 ) {
-    suspend fun reconcile(): RestoreProtocolState {
+    suspend fun reconcile(reclaimStaging: suspend (RestoreProtocolState) -> Unit = {}): RestoreProtocolState {
+        validation.finish()
         val state = current()
         return when (val attempt = state.attempt) {
             null -> {
                 validateDelivery(state)
+                if (state.terminalOutbox == null) reclaimStaging(state)
                 val owner = state.activeUndo?.ref?.owner ?: state.terminalOutbox?.owner
                 if (owner != null) {
                     validatePointer(state)
@@ -53,8 +55,14 @@ internal class IosReplacementPreflight(
         val undo = checkNotNull(attempt.undoRef)
         val source = checkNotNull(attempt.sourceRef)
         check(undo.owner == attempt.id && source.owner == attempt.id)
+        withContext(Dispatchers.IO) {
+            // Either owner may have left scratch that the first validation needs on replay.
+            listOfNotNull(attempt.id, state.activeUndo?.ref?.owner).distinct().forEach(files::removeValidation)
+            if (attempt.phase == RestoreAttempt.Phase.Prepared) files.removeRestorePartial(source)
+        }
         if (attempt.phase == RestoreAttempt.Phase.Committed) {
-            validation.verify(source, context.backupSchemaVersion)
+            // An already committed restore may predate the stricter admission check.
+            validation.verify(source, context.backupSchemaVersion, requireCanonicalKeys = false)
             if (validCommittedSchema(attempt.id)) {
                 verifyExisting()
                 val active = usableUndo(undo, context.startedAtEpochMs)
@@ -106,6 +114,12 @@ internal class IosReplacementPreflight(
         check(state.terminalOutbox == null && state.attempt == attempt)
         if (attempt.origin == RestoreAttempt.RollbackOrigin.UserUndo) {
             check(state.activeUndo?.ref == attempt.sourceRef)
+        }
+        withContext(Dispatchers.IO) {
+            // Undo validation uses the source owner. Live validation uses the rollback attempt ID.
+            listOfNotNull(attempt.sourceRef.owner, attempt.id, state.activeUndo?.ref?.owner)
+                .distinct().forEach(files::removeValidation)
+            if (attempt.phase == RestoreAttempt.Phase.Prepared) files.removeRollbackPartial(attempt.sourceRef)
         }
         if (state.activeUndo?.ref != attempt.sourceRef) validatePointer(state)
         if (attempt.phase == RestoreAttempt.Phase.Prepared) {

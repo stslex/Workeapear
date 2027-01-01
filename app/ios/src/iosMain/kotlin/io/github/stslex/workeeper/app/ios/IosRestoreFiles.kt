@@ -57,29 +57,45 @@ internal class IosRestoreFiles(
     fun staged(ref: RestoreSourceRef) = "staged_restore_${ref.owner}.db"
     fun undo(ref: UndoRef) = "undo_${ref.owner}.db"
 
+    fun removeStaging(owner: RestoreOwnerId) {
+        val stage = staged(RestoreSourceRef(owner))
+        val undo = undo(UndoRef(owner))
+        directory(assets) { owned ->
+            removeStagingFiles(owned, stage, undo)
+            removeValidationFiles(owned, "validation_$owner.db")
+            // An earlier pass may have unlinked the files without syncing the directory.
+            check(io.syncDirectory(owned) == 0) { "Cannot sync restore assets: $errno" }
+        }
+    }
+
     fun removeUnused(owner: RestoreOwnerId, keepUndo: Boolean) {
         val stage = staged(RestoreSourceRef(owner))
         val undo = undo(UndoRef(owner))
         val validation = "validation_$owner.db"
         directory(assets) { owned ->
             removeValidationFiles(owned, validation)
-            listOf(stage, "$stage.creating", "$undo.creating").forEach {
-                removeRegular(owned, it)
-            }
+            removeStagingFiles(owned, stage, undo)
             if (!keepUndo) removeRegular(owned, undo)
             check(fsync(owned) == 0)
         }
         removeLivePartials(stage, undo)
     }
 
-    private fun removeLivePartials(staged: String, undo: String) {
-        val descriptor = open(liveDirectory, O_RDONLY or O_DIRECTORY or O_NOFOLLOW)
-        if (descriptor < 0 && errno == ENOENT) return
-        installEpochDescriptor(descriptor, "open directory", liveDirectory) { live ->
-            removeRegular(live, "$staged.creating")
-            removeRegular(live, "$undo.creating")
-            check(fsync(live) == 0)
+    fun removeRollbackPartial(ref: UndoRef) = removeLivePartials(undo(ref))
+
+    fun removeRestorePartial(ref: RestoreSourceRef) = removeLivePartials(staged(ref))
+
+    private fun removeLivePartials(vararg sources: String) {
+        withLiveDirectoryIfPresent { live ->
+            sources.forEach { removeRegular(live, "$it.creating") }
+            check(io.syncDirectory(live) == 0) { "Cannot sync live directory: $errno" }
         }
+    }
+
+    private fun <T> withLiveDirectoryIfPresent(block: (Int) -> T): T? {
+        val descriptor = open(liveDirectory, O_RDONLY or O_DIRECTORY or O_NOFOLLOW)
+        if (descriptor < 0 && errno == ENOENT) return null
+        return installEpochDescriptor(descriptor, "open directory", liveDirectory, block)
     }
 
     fun stage(input: String, ref: RestoreSourceRef) {
@@ -92,11 +108,16 @@ internal class IosRestoreFiles(
         }
     }
 
-    fun validationCopy(owner: RestoreOwnerId, source: String, expected: Int? = null): String {
+    fun validationCopy(
+        owner: RestoreOwnerId,
+        source: String,
+        expected: Int? = null,
+        scratchOwner: RestoreOwnerId = owner,
+    ): String {
         check(source == staged(RestoreSourceRef(owner)) || source == undo(UndoRef(owner)))
         val version = verifyAsset(source)
         check(expected == null || version == expected) { "Snapshot schema differs from restore context" }
-        val name = "validation_$owner.db"
+        val name = "validation_$scratchOwner.db"
         directory(assets) { owned -> publishCopy(io, owned, source, owned, name, replace = false) }
         return "$assets/$name"
     }
@@ -107,7 +128,7 @@ internal class IosRestoreFiles(
         val path = "$assets/$name"
         directory(assets) { owned ->
             val fd = openat(owned, name, O_CREAT or O_EXCL or O_NOFOLLOW or O_WRONLY, PRIVATE_FILE_MODE)
-            installEpochDescriptor(fd, "reserve validation copy", name) { copyLiveSnapshot(livePath, path) }
+            installEpochDescriptor(fd, "reserve validation copy", name) { io.copyLive(livePath, path) }
         }
         return path
     }
@@ -116,10 +137,15 @@ internal class IosRestoreFiles(
         directory(assets) { owned -> removeValidationFiles(owned, "validation_$owner.db") }
     }
 
-    fun captureUndo(source: RestoreSourceRef, ref: UndoRef) {
+    fun captureUndo(source: RestoreSourceRef, ref: UndoRef, previous: UndoRef? = null) {
         directory(assets) { owned ->
             directory(liveDirectory) { live ->
-                checkCapacity(fileSize(live, AppDatabase.NAME), fileSize(owned, staged(source)))
+                val liveSize = fileSize(live, AppDatabase.NAME)
+                val stagedSize = fileSize(owned, staged(source))
+                val previousSize = previous?.let { fileSize(owned, undo(it)) } ?: 0L
+                // The previous undo may need the larger validation copy. Keep the terms separate to avoid overflow.
+                val larger = maxOf(liveSize, stagedSize)
+                requireRestoreCapacity(io.availableBytes(assets), larger, maxOf(larger, previousSize))
                 publishCopy(io, live, AppDatabase.NAME, owned, undo(ref), replace = false)
             }
         }
@@ -127,7 +153,9 @@ internal class IosRestoreFiles(
 
     fun hasRollbackCapacity(ref: UndoRef): Boolean = directory(assets) { owned ->
         val undoSize = fileSize(owned, undo(ref))
-        hasRestoreCapacity(io.availableBytes(assets), undoSize)
+        val liveSize = withLiveDirectoryIfPresent { regularSizeOrNull(it, AppDatabase.NAME) } ?: 0L
+        // After rename only the outgoing live file can offset the next validation copy.
+        hasRestoreCapacity(io.availableBytes(assets), undoSize, (undoSize - liveSize).coerceAtLeast(0L))
     }
 
     fun checkRollbackCapacity(ref: UndoRef) {
@@ -154,10 +182,6 @@ internal class IosRestoreFiles(
             publishCopy(io, owned, name, live, AppDatabase.NAME, replace = true)
         }
     }
-
-    private fun checkCapacity(vararg sizes: Long) {
-        requireRestoreCapacity(io.availableBytes(assets), *sizes)
-    }
 }
 
 internal fun requireRestoreCapacity(available: Long, vararg sizes: Long) {
@@ -183,21 +207,29 @@ private val sidecars = listOf("-wal", "-shm", "-journal")
 private fun <T> directory(path: String, block: (Int) -> T): T =
     installEpochDescriptor(open(path, O_RDONLY or O_DIRECTORY or O_NOFOLLOW), "open directory", path, block)
 
-private fun existsRegular(directory: Int, name: String): Boolean = memScoped {
+private fun existsRegular(directory: Int, name: String) = regularSizeOrNull(directory, name) != null
+
+private fun regularSizeOrNull(directory: Int, name: String): Long? = memScoped {
     val metadata = alloc<stat>()
     if (fstatat(directory, name, metadata.ptr, AT_SYMLINK_NOFOLLOW) != 0) {
         check(errno == ENOENT) { "Cannot inspect $name: $errno" }
-        false
+        null
     } else {
         check(metadata.st_mode.toInt() and S_IFMT == S_IFREG && metadata.st_nlink.toInt() == 1) {
             "Unsafe database file $name"
         }
-        true
+        check(metadata.st_size >= 0L) { "Invalid database file size" }
+        metadata.st_size
     }
 }
 
+private fun removeStagingFiles(dir: Int, stage: String, undo: String) {
+    listOf(stage, "$stage.creating", "$undo.creating").forEach { removeRegular(dir, it) }
+}
+
 private fun removeRegular(dir: Int, name: String) {
-    if (existsRegular(dir, name)) check(unlinkat(dir, name, 0) == 0)
+    if (!existsRegular(dir, name)) return
+    check(unlinkat(dir, name, 0) == 0) { "Cannot remove $name: $errno" }
 }
 
 private fun requireNoSidecars(dir: Int, name: String) {
@@ -297,6 +329,7 @@ private fun copyBytes(io: IosRestoreSyscalls, input: Int, size: Long, output: In
 internal interface IosRestoreSyscalls {
     fun availableBytes(path: String): Long
     fun writeBytes(fd: Int, source: CPointer<ByteVar>, size: ULong): Long
+    fun copyLive(live: String, scratch: String) = copyLiveSnapshot(live, scratch)
     fun install(dir: Int, temporary: String, name: String): Int
     fun syncDirectory(dir: Int): Int
 }

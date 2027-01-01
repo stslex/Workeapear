@@ -47,7 +47,7 @@ class PhaseNineFixture(
     private val fixtureScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val runtime = IosRuntime(IosImages(media), media::cameraGranted, storage = storage, barrier = ::barrier)
     val host = WorkeeperHost(media, runtime)
-    private var recordedLate = false
+    private var lateWriteOwner: RestoreOwnerId? = null
     private var successor: Deferred<Int>? = null
     private var prior: RestoreOwnerId? = null
 
@@ -120,7 +120,10 @@ class PhaseNineFixture(
         entered.await()
         try {
             val outcome = runtime.replace(id, input, context())
-            check(outcome is IosReplacementResult.Rejected && runtime.currentId() == id)
+            check(outcome is IosReplacementResult.Rejected)
+            check(outcome.isDatabaseDrainTimeout(id, runtime.currentId(), lateWriteOwner)) {
+                "Expected a staged replacement blocked by a database lease"
+            }
             val original = runtime.withDatabase(id) { db ->
                 db.trainingDao.getById(Uuid.NIL)
                 db
@@ -139,9 +142,9 @@ class PhaseNineFixture(
             return
         }
         val previous = prior ?: return
-        if (point == IosReplacementBarrier.Staged && !recordedLate) {
+        if (point == IosReplacementBarrier.Staged && lateWriteOwner == null) {
             runtime.withDatabase { seed(it, "Late A") }
-            recordedLate = true
+            lateWriteOwner = owner
         }
         if (barrierName == "Warm" && point == IosReplacementBarrier.Prepared) {
             successor = fixtureScope.async(start = CoroutineStart.UNDISPATCHED) {

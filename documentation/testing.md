@@ -1877,8 +1877,8 @@ UI runner and nested UI test bundle. Require exactly one nonempty regular `.xcte
 )
 ```
 
-**Full unified run.** Execute the 21 simulator suites and verify fresh XML for 1,039 required
-identities, the two-process installation epoch proof and device compilation. The sourced
+**Full unified run.** Execute the 21 simulator suites and verify fresh XML for every identity
+in [the roster](../gradle/kmp-native-identities.json), the two-process installation epoch proof and device compilation. The sourced
 helper owns the simulator, exports the UUID and nonce, and registers cleanup on exit. Use
 a subshell to keep its trap and environment local. Leave personal simulators untouched.
 

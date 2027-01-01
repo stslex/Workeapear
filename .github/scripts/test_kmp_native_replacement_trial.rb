@@ -109,23 +109,63 @@ class TrialEvidenceTest < IosEvidenceTest
       write("#{launch.fetch('launch')}-Launch", launch)
     end
 
-    def run
+    LAUNCH = 1_798_550_000.75
+    EXIT = LAUNCH + 60.5
+
+    def run(times: { "startTime" => LAUNCH + 1.25, "finishTime" => EXIT - 1.25 }, previous_finish: nil)
       identity = @point == "Warm" ? Runner::WARM_TEST : Runner::TEST
-      views = ->(_result, _dir) { @test.evidence("device", [identity]) }
-      measured = [@data, @before, @live, @admissions]
+      wall = LAUNCH - 30
+      views = lambda do |_result, _dir|
+        summary, hierarchy = @test.evidence("device", [identity])
+        [summary.merge(times), hierarchy]
+      end
+      measure = lambda do |*|
+        wall = EXIT + 30
+        [@data, @before, @live, @admissions, EXIT]
+      end
       @test.substitute(
-        Runner, uuid: -> { uid(5) },
-        wait_for_destination: ->(_udid, _plan, _dir, _deadline) {},
+        Runner, uuid: -> { uid(5) }, wall_time: -> { wall },
+        wait_for_destination: ->(_udid, _plan, _dir, _deadline) { wall = LAUNCH },
         start_xcodebuild: ->(_args, _log) { IosEvidenceTest::XcodeProcess.new(0) },
-        coordinate: ->(*) { measured }, row_sets: ->(_path, _nonce) { @rows }
+        coordinate: measure, row_sets: ->(_path, _nonce) { @rows }
       ) do
-        Runner.trial("device", @root, @plan, @root, "nonce", "tree", @point, views)
+        Runner.trial("device", @root, @plan, @root, "nonce", "tree", @point, views, previous_finish: previous_finish)
       end
     end
   end
 
   def fixture(point)
     TrialFixture.new(self, point)
+  end
+
+  def test_delivered_requires_finite_numeric_xctest_timestamps
+    valid = { "startTime" => TrialFixture::LAUNCH, "finishTime" => TrialFixture::EXIT }
+    valid.each do |key, value|
+      rejects(/XCTest interval/, key) { fixture("Delivered").run(times: valid.reject { |name, _| name == key }) }
+      [nil, value.to_s, false, Float::NAN, Float::INFINITY, -Float::INFINITY].each do |bad|
+        rejects(/XCTest interval/, "#{key}=#{bad.inspect}") { fixture("Delivered").run(times: valid.merge(key => bad)) }
+      end
+    end
+    assert_equal "RestoreSucceeded", fixture("Delivered").run(times: valid).fetch("terminal")
+  end
+
+  def test_xctest_interval_must_be_ordered_and_inside_this_launch
+    launch = TrialFixture::LAUNCH
+    finish = TrialFixture::EXIT
+    [
+      [100.0, 110.0], [launch + 2, launch + 1], [launch, launch],
+      [launch - 0.125, finish], [launch, finish + 0.125]
+    ].each do |start_time, finish_time|
+      times = { "startTime" => start_time, "finishTime" => finish_time }
+      rejects(/XCTest interval/, times.inspect) { fixture("Delivered").run(times: times) }
+    end
+    times = { "startTime" => launch.ceil, "finishTime" => finish.floor }
+    assert fixture("Warm").run(times: times).fetch("barrier")
+  end
+
+  def test_clock_rollback_cannot_reuse_the_previous_xctest_interval
+    previous = fixture("Warm").run.fetch("xctest_finish")
+    rejects(/XCTest interval overlaps/) { fixture("Prepared").run(previous_finish: previous) }
   end
 
   def test_all_scenarios_accept_sql_tuples_and_warm_receipt_rotation

@@ -376,7 +376,7 @@ model and compile `iosArm64` production targets across the 21 roster modules.
   cleanup or runtime artifact upload run.
 - **Full.** `:verifyKmpIosSimulatorTests :compileKmpIosDeviceTargets` executes all 21
   simulator test binaries on one dedicated simulator via `IosSimulatorSerial`. It checks
-  fresh XML for 1,039 required identities and runs `:app:ios:proveIosInstallEpochRelaunch`
+  fresh XML for [all required identities](../gradle/kmp-native-identities.json) and runs `:app:ios:proveIosInstallEpochRelaunch`
   in two processes. `with_ios_simulator.sh` deletes its simulator on exit. Only full runs
   attempt the Native evidence upload, including on failure. Missing evidence fails the job.
 
@@ -416,6 +416,10 @@ and read-only Gradle/`~/.konan` caches.
    `WorkeeperTests`/`WorkeeperUITests` identities + `recovery` sentinel, builds the Debug
    replacement fixture once (`WORKKEEPER_REPLACEMENT_FIXTURE=YES`), stops daemons, and validates all
    5 Phase 9 replacement/crash checkpoints (`Warm`, `Prepared`, `Renamed`, `Committed`, `Delivered`).
+   Warm requires a database admission timeout while holding a lease on the original generation.
+   Each trial checks the numeric XCTest start and finish against that xcodebuild invocation and
+   the previous finish. A clock jump can invalidate the run. Inspect the summary in the result bundle
+   and the `xctest_finish` field in the preceding `case.json` when investigating a failure.
 4. Retains `.xcresult` bundles and logs in `ios-ui-tests-<run_id>-<run_attempt>` (`if: always()`).
 
 ## UI test workflow
